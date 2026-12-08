@@ -88,18 +88,18 @@ const DEFAULT_NOTICE: NoticeContent = {
 const SPEED = 4.4;
 const BOT_SPEED = 1.3;
 
-/** Presence 키는 탭마다 달라야 같은 브라우저의 두 탭도 서로 보인다. */
-function tabUserKey(baseId: string): string {
-  if (typeof window === "undefined") return baseId;
+/** Presence 키 — 탭마다 고유해야 같은 브라우저의 두 탭도 서로 보인다. (사용자 정보 로딩과 무관하게 고정) */
+function tabNetKey(): string {
+  if (typeof window === "undefined") return "tab-server";
   try {
     let tab = sessionStorage.getItem("metatown:tab");
     if (!tab) {
-      tab = Math.random().toString(36).slice(2, 8);
+      tab = Math.random().toString(36).slice(2, 10);
       sessionStorage.setItem("metatown:tab", tab);
     }
-    return `${baseId}~${tab}`;
+    return `tab-${tab}`;
   } catch {
-    return baseId;
+    return `tab-${Math.random().toString(36).slice(2, 10)}`;
   }
 }
 
@@ -759,7 +759,7 @@ export default function World({ server }: { server: ServerInfo }) {
   useEffect(() => {
     const net = connectWorldNet({
       serverId: server.id,
-      userId: tabUserKey(kakaoUser?.id ?? "guest"),
+      userId: tabNetKey(),
       onPlayers: (players) => {
         const map = remoteRef.current;
         const seen = new Set(players.map((player) => player.id));
@@ -797,7 +797,7 @@ export default function World({ server }: { server: ServerInfo }) {
       setNetCount(0);
       setNetOnline(false);
     };
-  }, [server.id, kakaoUser?.id, sendPresence]);
+  }, [server.id, sendPresence]);
 
   // 창을 벗어나면 '다른일 하는중', 30초 이상 유지되면 '자리비움'으로 표시한다.
   useEffect(() => {

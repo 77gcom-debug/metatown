@@ -43,6 +43,8 @@ export function connectWorldNet(options: {
   });
   // 소켓이 붙기 전에는 보내지 않는다.
   let connected = false;
+  // close() 이후 늦게 도착하는 상태 콜백을 무시한다.
+  let closed = false;
 
   channel
     .on("presence", { event: "sync" }, () => {
@@ -62,24 +64,27 @@ export function connectWorldNet(options: {
       options.onWave(payload.id);
     })
     .subscribe((status) => {
+      // 이미 닫힌 채널의 늦은 콜백이 새 채널 상태를 덮어쓰지 않게 한다.
+      if (closed) return;
       connected = status === "SUBSCRIBED";
       options.onStatus?.(connected, status);
     });
 
   return {
     update: (state) => {
-      if (!connected) return;
+      if (!connected || closed) return;
       void channel.track({ ...state, id: options.userId });
     },
     sendWave: () => {
-      if (!connected) return;
+      if (!connected || closed) return;
       void channel.send({ type: "broadcast", event: "wave", payload: { id: options.userId } });
     },
     leave: () => {
-      if (!connected) return;
+      if (!connected || closed) return;
       void channel.untrack();
     },
     close: () => {
+      closed = true;
       connected = false;
       void supabase?.removeChannel(channel);
     },
