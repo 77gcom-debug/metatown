@@ -76,7 +76,7 @@ type Bot = {
 const PROFILE_KEY = "metatown:profile";
 const MAILBOX_KEY = "metatown:mailbox:v1";
 // 사원증 직책 — 임원실 쪽지함은 같은 직책만 열람할 수 있다.
-const POSITIONS = ["사원", "대리", "과장", "차장", "이사", "전무", "대표"];
+const POSITIONS = ["인턴", "사원", "대리", "과장", "차장", "부장", "이사", "전무", "대표"];
 const GUESTBOOK_KEY = "metatown:guestbook:v1";
 const DESK_NOTE_KEY = "metatown:desk-notes:v1";
 const NOTICE_KEY = "metatown:notices:v1";
