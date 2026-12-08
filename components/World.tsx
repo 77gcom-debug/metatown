@@ -103,6 +103,55 @@ function tabNetKey(): string {
   }
 }
 
+/** 계단·엘리베이터를 한눈에 찾을 수 있게 바닥에 발광 포탈과 이름표를 그린다. */
+function drawFloorPortal(context: CanvasRenderingContext2D, trigger: Trigger, now: number) {
+  if (trigger.type !== "elevator" && trigger.type !== "stairs") return;
+  const r = trigger.rect;
+  const x = r.x * TILE;
+  const y = r.y * TILE;
+  const w = r.w * TILE;
+  const h = r.h * TILE;
+  const cx = x + w / 2;
+  const cy = y + h / 2;
+  const pulse = 0.5 + 0.5 * Math.sin(now / 380);
+  const accent = trigger.type === "elevator" ? "#38bdf8" : "#fbbf24";
+  const down = trigger.type === "stairs" && trigger.dir === "down";
+  const icon = trigger.type === "elevator" ? "🛗" : down ? "⬇️" : "⬆️";
+  const label = trigger.type === "elevator" ? "엘리베이터" : down ? "계단 내려가기" : "계단 올라가기";
+
+  context.save();
+  // 바닥 발광
+  context.globalAlpha = 0.26 + pulse * 0.24;
+  context.fillStyle = accent;
+  context.beginPath();
+  context.roundRect(x - 2, y - 2, w + 4, h + 4, 10);
+  context.fill();
+  // 테두리
+  context.globalAlpha = 0.7 + pulse * 0.3;
+  context.strokeStyle = accent;
+  context.lineWidth = 2.5;
+  context.beginPath();
+  context.roundRect(x - 2, y - 2, w + 4, h + 4, 10);
+  context.stroke();
+  // 아이콘
+  context.globalAlpha = 1;
+  context.font = "16px system-ui, sans-serif";
+  context.textAlign = "center";
+  context.textBaseline = "middle";
+  context.fillText(icon, cx, cy);
+  // 이름표 (내려가는 계단은 아래쪽에 붙여 겹침 방지)
+  context.font = "800 10px system-ui, sans-serif";
+  const textWidth = context.measureText(label).width;
+  const labelY = down ? y + h + 6 : y - 24;
+  context.fillStyle = "rgba(15,23,42,0.85)";
+  context.beginPath();
+  context.roundRect(cx - textWidth / 2 - 7, labelY, textWidth + 14, 16, 8);
+  context.fill();
+  context.fillStyle = "#ffffff";
+  context.fillText(label, cx, labelY + 8);
+  context.restore();
+}
+
 function rgba(hex: string, alpha: number) {
   const value = hex.replace("#", "");
   const full = value.length === 3 ? value.split("").map((c) => c + c).join("") : value;
@@ -1388,6 +1437,8 @@ export default function World({ server }: { server: ServerInfo }) {
       context.translate(-cam.x, -cam.y);
 
       drawFloorScene(context, renderFloorRef.current, theme);
+      // 계단·엘리베이터 포탈 — 어디 있는지 확실히 보이게 표시한다.
+      for (const trigger of floor.triggers) drawFloorPortal(context, trigger, now);
       if (meetingTable) {
         // 회의실: 접속 인원+3 의자와 직책(이사·대표·전무) 명패
         drawConferenceChairs(context, meetingTable.rect, meetingSeatCount, MEETING_TITLES);
