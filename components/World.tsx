@@ -298,6 +298,7 @@ export default function World({ server }: { server: ServerInfo }) {
   const selfBubbleRef = useRef({ text: "", until: 0 });
   const profileRef = useRef<Profile | null>(null);
   const camRef = useRef({ x: 0, y: 0 });
+  const zoomRef = useRef(1);
   const viewRef = useRef({ w: 1200, h: 800 });
   const joystickRef = useRef({ x: 0, y: 0 });
   const dialogOpenRef = useRef(false);
@@ -397,6 +398,11 @@ export default function World({ server }: { server: ServerInfo }) {
       else if (trigger.type === "board") setBoardOpen(true);
       else if (trigger.type === "notice") setNoticeOpen(true);
       else if (trigger.type === "portal") {
+        // 경기 중에는 난입을 막는다 — 밖에서 구경만 가능하다.
+        if (futsalRef.current.on) {
+          showToast("⚽ 경기 중에는 난입할 수 없습니다 — 밖에서 구경만 하세요");
+          return;
+        }
         // 풋살 포탈 — 코트 한가운데로 입장시키고 경기장을 생성(공 소환)한다.
         playerRef.current = { x: trigger.at.x, y: trigger.at.y };
         pathRef.current = [];
@@ -438,7 +444,10 @@ export default function World({ server }: { server: ServerInfo }) {
     if (trigger.type === "info") return "ℹ️ 안내데스크 — E 키로 안내";
     if (trigger.type === "board") return "📋 게시판 — E 키로 방명록·순위 보기";
     if (trigger.type === "notice") return "📢 공지사항 — E 키로 공지 보기";
-    if (trigger.type === "portal") return `${trigger.label ?? "🌀 포탈"} — E 키로 입장`;
+    if (trigger.type === "portal")
+      return futsalRef.current.on
+        ? `⚽ 경기 중 — ${trigger.label ?? "포탈"} 난입 금지 · 밖에서 구경만`
+        : `${trigger.label ?? "🌀 포탈"} — E 키로 입장`;
     return trigger.type === "enter" ? "🚪 건물 입구 — E 키로 입장" : "🚪 출구 — E 키로 나가기";
   };
 
@@ -813,6 +822,9 @@ export default function World({ server }: { server: ServerInfo }) {
     const FCX = court.x + court.w / 2;
     const FCY = court.y + court.h / 2;
     const GOAL_HALF = 1.05;
+    // 코트 안/밖 판정 — 경기 중 난입 차단과 카메라 포커스에 함께 쓴다.
+    const inCourtArea = (x: number, y: number) => x > FL && x < FR && y > FT && y < FB;
+    let noJoinToastAt = 0;
 
     const resize = () => {
       const dpr = Math.min(2, window.devicePixelRatio || 1);
@@ -829,10 +841,23 @@ export default function World({ server }: { server: ServerInfo }) {
 
     const tryMove = (dx: number, dy: number) => {
       const player = playerRef.current;
-      if (walkable(world, player.x + dx, player.y + dy, hasDesks)) {
-        player.x += dx;
-        player.y += dy;
+      const nx = player.x + dx;
+      const ny = player.y + dy;
+      if (!walkable(world, nx, ny, hasDesks)) return;
+      // 경기 중에는 코트 안으로 새로 들어올 수 없다(관전만 가능).
+      if (floor.id === "roof" && futsalRef.current.on) {
+        const wasIn = inCourtArea(player.x, player.y);
+        const willIn = inCourtArea(nx, ny);
+        if (!wasIn && willIn) {
+          if (performance.now() - noJoinToastAt > 1800) {
+            noJoinToastAt = performance.now();
+            showToast("⚽ 경기 중 — 난입 금지! 밖에서 구경만 가능합니다");
+          }
+          return;
+        }
       }
+      player.x = nx;
+      player.y = ny;
     };
 
     const step = (time: number) => {
@@ -901,7 +926,8 @@ export default function World({ server }: { server: ServerInfo }) {
         if (now > bot.turnAt) {
           const ball = ballRef.current;
           const fs = futsalRef.current;
-          const chaseBall = floor.id === "roof" && fs.on;
+          // 경기 중에는 코트 안에 있는 봇만 공을 쫓는다(밖의 봇은 관전).
+          const chaseBall = floor.id === "roof" && fs.on && inCourtArea(bot.x, bot.y);
           const distToBall = chaseBall ? Math.hypot(bot.x - ball.x, bot.y - ball.y) : Infinity;
           if (distToBall < 12) {
             // 옥상에서는 봇들도 공을 향해 달려들어 유저와 경합한다.
@@ -926,11 +952,12 @@ export default function World({ server }: { server: ServerInfo }) {
         }
         const nextX = bot.x + bot.dx * BOT_SPEED * dt;
         const nextY = bot.y + bot.dy * BOT_SPEED * dt;
-        const wasInCourt =
-          floor.id === "roof" && bot.x > FL && bot.x < FR && bot.y > FT && bot.y < FB;
-        if (walkable(world, nextX, bot.y, hasDesks)) bot.x = nextX;
+        const wasInCourt = floor.id === "roof" && inCourtArea(bot.x, bot.y);
+        // 경기 중에는 코트 밖의 봇이 안으로 난입하지 못하게 막는다.
+        const noJoin = floor.id === "roof" && futsalRef.current.on && !wasInCourt;
+        if (walkable(world, nextX, bot.y, hasDesks) && !(noJoin && inCourtArea(nextX, bot.y))) bot.x = nextX;
         else bot.dx = -bot.dx;
-        if (walkable(world, bot.x, nextY, hasDesks)) bot.y = nextY;
+        if (walkable(world, bot.x, nextY, hasDesks) && !(noJoin && inCourtArea(bot.x, nextY))) bot.y = nextY;
         else bot.dy = -bot.dy;
         // 경기 중에는 코트 안에 있던 봇이 밖으로 나가 경기를 멈추지 않게 코트 안에 묶어 둔다.
         if (wasInCourt && futsalRef.current.on) {
@@ -1129,8 +1156,10 @@ export default function World({ server }: { server: ServerInfo }) {
             ? "🪑 내 자리 — E 키로 한줄 남기기"
             : seatNear(player.x, player.y)
               ? "🍽️ 의자 — E 키로 앉기"
-              : floor.id === "roof" && futsalRef.current.on && player.x > FL && player.x < FR && player.y > FT && player.y < FB
-                ? "⚽ 풋살 경기 중 — 상대 선수와 공을 경합하면 둘 다 기절합니다"
+              : floor.id === "roof" && futsalRef.current.on
+                ? inCourtArea(player.x, player.y)
+                  ? "⚽ 풋살 경기 중 — 상대 선수와 공을 경합하면 둘 다 기절합니다"
+                  : "⚽ 경기 중 — 난입 금지 · 밖에서 구경만 가능합니다"
                 : floor.id === "roof" && futsalRef.current.created
                   ? "⚽ 풋살 대기 — 코트에 2명 이상 모이면 경기가 시작됩니다"
                   : `${floor.label} ${floor.name} · WASD / 방향키로 이동 · 입구에 닿으면 열립니다`;
@@ -1140,10 +1169,27 @@ export default function World({ server }: { server: ServerInfo }) {
       }
 
       const view = viewRef.current;
+      // 풋살장에 들어가면 코트만 보이도록 카메라를 코트에 맞춰 확대한다.
+      const focusCourt = floor.id === "roof" && futsalRef.current.created && inCourtArea(player.x, player.y);
+      const courtW = court.w * TILE;
+      const courtH = court.h * TILE;
+      const fitZoom = Math.max(1, Math.min(view.w / courtW, view.h / courtH) * 0.94);
+      const targetZoom = focusCourt ? fitZoom : 1;
+      zoomRef.current += (targetZoom - zoomRef.current) * Math.min(1, dt * 8);
+      const zoom = zoomRef.current;
+      const visW = view.w / zoom;
+      const visH = view.h / zoom;
       const worldW = floor.world.w * TILE;
       const worldH = floor.world.h * TILE;
-      const targetX = worldW <= view.w ? (worldW - view.w) / 2 : clamp(player.x * TILE + TILE / 2 - view.w / 2, 0, worldW - view.w);
-      const targetY = worldH <= view.h ? (worldH - view.h) / 2 : clamp(player.y * TILE + TILE / 2 - view.h / 2, 0, worldH - view.h);
+      let targetX: number;
+      let targetY: number;
+      if (focusCourt) {
+        targetX = (court.x + court.w / 2) * TILE - visW / 2;
+        targetY = (court.y + court.h / 2) * TILE - visH / 2;
+      } else {
+        targetX = worldW <= visW ? (worldW - visW) / 2 : clamp(player.x * TILE + TILE / 2 - visW / 2, 0, worldW - visW);
+        targetY = worldH <= visH ? (worldH - visH) / 2 : clamp(player.y * TILE + TILE / 2 - visH / 2, 0, worldH - visH);
+      }
       const ease = Math.min(1, dt * 9);
       camRef.current.x += (targetX - camRef.current.x) * ease;
       camRef.current.y += (targetY - camRef.current.y) * ease;
@@ -1160,6 +1206,8 @@ export default function World({ server }: { server: ServerInfo }) {
       context.fillRect(0, 0, view.w, view.h);
 
       context.save();
+      // 풋살장 포커스 시 코트에 맞춰 확대한다.
+      context.scale(zoomRef.current, zoomRef.current);
       context.translate(-cam.x, -cam.y);
 
       drawFloorScene(context, floor, theme);
@@ -1403,6 +1451,30 @@ export default function World({ server }: { server: ServerInfo }) {
         }
       }
 
+      // 풋살장 포커스 중에는 코트 바깥을 가려 풋살장만 보이게 한다.
+      const focusZoom = zoomRef.current;
+      if (focusZoom > 1.02 && floor.id === "roof" && futsalRef.current.created) {
+        const alpha = Math.min(1, (focusZoom - 1) * 5);
+        const cX = court.x * TILE;
+        const cY = court.y * TILE;
+        const cW = court.w * TILE;
+        const cH = court.h * TILE;
+        const vX = cam.x;
+        const vY = cam.y;
+        const vW = view.w / focusZoom;
+        const vH = view.h / focusZoom;
+        context.fillStyle = `rgba(11, 18, 32, ${0.97 * alpha})`;
+        const hides: [number, number, number, number][] = [
+          [vX, vY, vW, Math.max(0, cY - vY)],
+          [vX, cY + cH, vW, Math.max(0, vY + vH - (cY + cH))],
+          [vX, cY, Math.max(0, cX - vX), cH],
+          [cX + cW, cY, Math.max(0, vX + vW - (cX + cW)), cH],
+        ];
+        for (const [rx, ry, rw, rh] of hides) {
+          if (rw > 0 && rh > 0) context.fillRect(rx, ry, rw, rh);
+        }
+      }
+
       context.restore();
 
       // 화면 가장자리 비네트
@@ -1542,9 +1614,10 @@ export default function World({ server }: { server: ServerInfo }) {
         onClick={(event) => {
           if (seatedRef.current) standUp();
           const rect = event.currentTarget.getBoundingClientRect();
+          const zoom = zoomRef.current;
           const to = {
-            x: (event.clientX - rect.left + camRef.current.x) / TILE,
-            y: (event.clientY - rect.top + camRef.current.y) / TILE,
+            x: (camRef.current.x + (event.clientX - rect.left) / zoom) / TILE,
+            y: (camRef.current.y + (event.clientY - rect.top) / zoom) / TILE,
           };
           // 클릭한 지점이 포탈이면 그 포탈만 목적지로 두고, 나머지 포탈은 장애물로 돌아간다.
           const clicked = floor.triggers.find((trigger) => {
