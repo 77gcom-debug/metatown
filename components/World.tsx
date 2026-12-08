@@ -1520,15 +1520,41 @@ export default function World({ server }: { server: ServerInfo }) {
           scale: seat ? 0.95 : 1,
         });
 
-        // C 키 손흔들기 — 손을 흔드는 이모지가 살랑거린다.
+        // C 키 손흔들기 — 빨간 손이 흔들린다.
         if (entity.waving) {
           context.save();
-          context.translate(drawX + 13, drawY - 16);
-          context.rotate(Math.sin(now / 70) * 0.45);
-          context.font = "16px system-ui, sans-serif";
-          context.textAlign = "center";
-          context.textBaseline = "middle";
-          context.fillText("👋", 0, 0);
+          context.translate(drawX + 13, drawY - 12);
+          context.rotate(-0.25 + Math.sin(now / 70) * 0.55);
+          context.scale(1.35, 1.35);
+          // 팔(손목)
+          context.strokeStyle = "#ef4444";
+          context.lineWidth = 3;
+          context.lineCap = "round";
+          context.beginPath();
+          context.moveTo(0, 9);
+          context.lineTo(0, 3);
+          context.stroke();
+          // 손바닥
+          context.fillStyle = "#ef4444";
+          context.strokeStyle = "#ffffff";
+          context.lineWidth = 1;
+          context.beginPath();
+          context.arc(0, 0, 4.8, 0, Math.PI * 2);
+          context.fill();
+          context.stroke();
+          // 손가락 4개
+          for (let i = 0; i < 4; i += 1) {
+            const fx = -3.6 + i * 2.4;
+            context.beginPath();
+            context.roundRect(fx - 0.9, -8.5, 1.8, 7.5, 0.9);
+            context.fill();
+            context.stroke();
+          }
+          // 엄지
+          context.beginPath();
+          context.roundRect(-7.6, -1.2, 1.8, 4.8, 0.9);
+          context.fill();
+          context.stroke();
           context.restore();
         }
 
