@@ -1,5 +1,5 @@
-// 메타타운 실시간 접속 — Supabase Realtime Presence로 접속자 상태를 공유하고,
-// 채팅/손흔들기는 broadcast로 주고받는다.
+// 메타타운 실시간 접속 — 신원/접속 상태는 Presence로, 위치는 broadcast로 주고받는다.
+// (Presence는 분당 메시지 제한이 있어 위치 갱신을 실으면 채널이 닫힌다)
 import { supabase } from "./supabase";
 import type { Look } from "./look";
 
@@ -17,8 +17,17 @@ export type NetPlayerState = {
   status?: NetStatus;
 };
 
+/** 위치 브로드캐스트 — 신원과 무관하게 자주 보낼 수 있는 부분만 담는다. */
+export type NetPos = {
+  id: string;
+  x: number;
+  y: number;
+  floorId: string;
+  status: NetStatus;
+};
+
 export type WorldNet = {
-  /** 내 캐릭터 상태(위치·층·상태)를 Presence로 갱신한다. */
+  /** 내 상태를 갱신한다. 위치는 broadcast, 신원은 9초에 한 번 Presence로 나간다. */
   update: (state: Omit<NetPlayerState, "id">) => void;
   sendWave: () => void;
   /** 창을 닫을 때 즉시 접속 해제한다. */
@@ -26,11 +35,15 @@ export type WorldNet = {
   close: () => void;
 };
 
+const POS_INTERVAL_MS = 250;
+const PRESENCE_INTERVAL_MS = 9000;
+
 /** Supabase가 연결되지 않았으면 null을 돌려주고, 호출부는 로컬 모드로 동작한다. */
 export function connectWorldNet(options: {
   serverId: string;
   userId: string;
   onPlayers: (players: NetPlayerState[]) => void;
+  onPos: (pos: NetPos) => void;
   onWave: (id: string) => void;
   onStatus?: (online: boolean, status?: string) => void;
 }): WorldNet | null {
@@ -45,7 +58,17 @@ export function connectWorldNet(options: {
   let connected = false;
   // close() 이후 늦게 도착하는 상태 콜백을 무시한다.
   let closed = false;
-  const tag = `${options.serverId}/${options.userId.slice(-4)}`;
+  let lastState: Omit<NetPlayerState, "id"> | null = null;
+  let lastPosAt = 0;
+  let lastPresenceAt = 0;
+
+  const trackPresence = (force = false) => {
+    if (!connected || closed || !lastState) return;
+    const now = performance.now();
+    if (!force && now - lastPresenceAt < PRESENCE_INTERVAL_MS) return;
+    lastPresenceAt = now;
+    void channel.track({ ...lastState, id: options.userId });
+  };
 
   channel
     .on("presence", { event: "sync" }, () => {
@@ -59,6 +82,11 @@ export function connectWorldNet(options: {
       }
       options.onPlayers(players);
     })
+    .on("broadcast", { event: "pos" }, (message) => {
+      const payload = message?.payload as NetPos | undefined;
+      if (!payload?.id || payload.id === options.userId) return;
+      options.onPos(payload);
+    })
     .on("broadcast", { event: "wave" }, (message) => {
       const payload = message?.payload as { id?: string } | undefined;
       if (!payload?.id || payload.id === options.userId) return;
@@ -66,17 +94,28 @@ export function connectWorldNet(options: {
     })
     .subscribe((status) => {
       if (closed) return;
-      console.log(`[net ${tag}] subscribe`, status);
       connected = status === "SUBSCRIBED";
       options.onStatus?.(connected, status);
+      if (connected) {
+        lastPresenceAt = 0;
+        trackPresence(true);
+      }
     });
 
   return {
     update: (state) => {
+      lastState = state;
       if (!connected || closed) return;
-      void channel.track({ ...state, id: options.userId }).then((res) => {
-        if (res !== "ok") console.warn(`[net ${tag}] track`, res);
-      });
+      const now = performance.now();
+      if (now - lastPosAt >= POS_INTERVAL_MS) {
+        lastPosAt = now;
+        void channel.send({
+          type: "broadcast",
+          event: "pos",
+          payload: { id: options.userId, x: state.x, y: state.y, floorId: state.floorId, status: state.status ?? "" },
+        });
+      }
+      trackPresence();
     },
     sendWave: () => {
       if (!connected || closed) return;
@@ -87,7 +126,6 @@ export function connectWorldNet(options: {
       void channel.untrack();
     },
     close: () => {
-      console.log(`[net ${tag}] close()`);
       closed = true;
       connected = false;
       void supabase?.removeChannel(channel);

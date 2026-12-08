@@ -778,6 +778,11 @@ export default function World({ server }: { server: ServerInfo }) {
         }
         setNetCount((count) => (count === map.size ? count : map.size));
       },
+      onPos: (pos) => {
+        const remote = remoteRef.current.get(pos.id);
+        if (!remote) return;
+        remote.state = { ...remote.state, x: pos.x, y: pos.y, floorId: pos.floorId, status: pos.status };
+      },
       onWave: (id) => {
         const remote = remoteRef.current.get(id);
         if (remote) remote.waveUntil = performance.now() + 1600;
