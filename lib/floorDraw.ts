@@ -1236,6 +1236,23 @@ function drawTrigger(context: CanvasRenderingContext2D, trigger: Trigger) {
     context.fillText(meta[trigger.game] ?? "🎮", cx, cy);
     context.textBaseline = "top";
     context.textAlign = "left";
+  } else if (trigger.type === "portal") {
+    /* 풋살 포탈 — 바닥에 초록 발광 링 + 축구공 */
+    context.fillStyle = "rgba(22,163,74,0.20)";
+    context.beginPath();
+    context.ellipse(cx, cy, 30, 16, 0, 0, Math.PI * 2);
+    context.fill();
+    context.strokeStyle = "rgba(22,163,74,0.85)";
+    context.lineWidth = 2;
+    context.beginPath();
+    context.ellipse(cx, cy, 30, 16, 0, 0, Math.PI * 2);
+    context.stroke();
+    context.font = "18px system-ui, sans-serif";
+    context.textAlign = "center";
+    context.textBaseline = "middle";
+    context.fillText("⚽", cx, cy);
+    context.textBaseline = "top";
+    context.textAlign = "left";
   } else if (trigger.type === "enter" || trigger.type === "exit") {
     context.fillStyle = "rgba(47,111,237,0.16)";
     context.beginPath();

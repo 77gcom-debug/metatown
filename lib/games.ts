@@ -20,7 +20,7 @@ export type GameMeta = {
 };
 
 export const GAMES: GameMeta[] = [
-  { id: "futsal", name: "풋살", emoji: "⚽", desc: "패널티 킥으로 골을 노려보세요", hint: "클릭으로 조준 → 슛", accent: "#16a34a" },
+  { id: "futsal", name: "풋살", emoji: "⚽", desc: "옥상 풋살 포탈로 입장 — 2명 이상 모이면 경기 시작", hint: "WASD 이동 · 공에 닿으면 드리블 · 상대와 경합하면 기절 · 코너킥/골킥/스로인 자동", accent: "#16a34a" },
   { id: "basketball", name: "농구", emoji: "🏀", desc: "파워 조절 자유투로 골대를 노리세요", hint: "Space/클릭으로 파워 맞춰 슛 · 라운드마다 골대가 움직여요", accent: "#ea580c" },
   { id: "tetris", name: "테트리스", emoji: "🧱", desc: "블록을 쌓아 줄을 지우세요", hint: "← → 이동 · ↑ 회전 · ↓ 낙하 · Space 즉시 낙하", accent: "#2563eb" },
   { id: "bowling", name: "볼링", emoji: "🎳", desc: "랜덤 배정된 특성으로 투구하세요", hint: "정확도·파워·특성 랜덤 배정 · 두 번 클릭으로 파워·각도 결정", accent: "#b45309" },

@@ -66,7 +66,8 @@ export type Trigger =
   | { type: "mailbox"; rect: Rect; room: FloorId; owner: string }
   | { type: "enter"; rect: Rect; target: FloorId; at?: Point }
   | { type: "exit"; rect: Rect; target: FloorId; at?: Point }
-  | { type: "game"; rect: Rect; game: GameId };
+  | { type: "game"; rect: Rect; game: GameId }
+  | { type: "portal"; rect: Rect; at: Point; label?: string };
 
 export type Point = { x: number; y: number };
 
@@ -918,7 +919,8 @@ function roofFloor(): Floor {
     triggers: [
       { type: "elevator", rect: { x: 2, y: 19.2, w: 2, h: 1 } },
       { type: "stairs", dir: "down", rect: { x: 7.6, y: 18.8, w: 6.1, h: 1 } },
-      // 풋살은 옥상 코트에 실제 공이 소환되는 멀티 플레이로 바뀌었다(트리거 없음).
+      // 풋살 포탈 — 들어가면 코트 한가운데로 입장한다. 2명 이상 모이면 경기가 활성화된다.
+      { type: "portal", rect: { x: 15, y: 18.35, w: 2.2, h: 1.1 }, at: { x: 11.5, y: 10 }, label: "⚽ 풋살장" },
     ],
   };
 }

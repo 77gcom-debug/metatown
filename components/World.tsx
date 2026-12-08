@@ -162,12 +162,24 @@ export default function World({ server }: { server: ServerInfo }) {
   const [mafiaRunning, setMafiaRunning] = useState(false);
   const mafiaRunningRef = useRef(false);
   const mafiaIdsRef = useRef<Set<string>>(new Set());
-  // 옥상 풋살공 — 유저가 닿으면 공이 굴러가고, 둘이 동시에 경합하면 둘 다 기절한다.
+  // 옥상 풋살 — 포탈로 입장하고, 코트에 2명 이상 모이면 경기가 활성화된다.
+  //  · 공을 사이에 두고 상대 팀 두 명이 경합하면 둘 다 잠시 기절한다.
+  //  · 골라인/터치라인 밖으로 나가면 코너킥·골킥·스로인으로 재개한다.
   const ballRef = useRef({ x: 11.5, y: 10, vx: 0, vy: 0 });
-  const ballLastTouchRef = useRef<{ id: string; at: number } | null>(null);
+  const ballLastTouchRef = useRef<{ id: string; at: number; team: "A" | "B" } | null>(null);
   const ballCooldownRef = useRef<Map<string, number>>(new Map());
   const botStunRef = useRef<Map<string, number>>(new Map());
   const selfStunRef = useRef(0);
+  const botTeamRef = useRef<Map<string, "A" | "B">>(new Map());
+  const futsalRef = useRef({
+    created: false,
+    on: false,
+    scoreA: 0,
+    scoreB: 0,
+    lastTeam: null as "A" | "B" | null,
+    lastContestAt: 0,
+    restart: null as null | { kind: "corner" | "goalkick" | "throwin"; team: "A" | "B"; x: number; y: number; at: number },
+  });
   const [elevatorOpen, setElevatorOpen] = useState(false);
   const [infoOpen, setInfoOpen] = useState(false);
   const [boardOpen, setBoardOpen] = useState(false);
@@ -384,6 +396,20 @@ export default function World({ server }: { server: ServerInfo }) {
       else if (trigger.type === "info") setInfoOpen(true);
       else if (trigger.type === "board") setBoardOpen(true);
       else if (trigger.type === "notice") setNoticeOpen(true);
+      else if (trigger.type === "portal") {
+        // 풋살 포탈 — 코트 한가운데로 입장시키고 경기장을 생성(공 소환)한다.
+        playerRef.current = { x: trigger.at.x, y: trigger.at.y };
+        pathRef.current = [];
+        seatedRef.current = null;
+        keysRef.current.clear();
+        floorLockRef.current = performance.now() + 500;
+        const fs = futsalRef.current;
+        fs.created = true;
+        fs.restart = null;
+        ballRef.current = { x: 11.5, y: 10, vx: 0, vy: 0 };
+        ballLastTouchRef.current = null;
+        showToast(`${trigger.label ?? "포탈"} 입장 — 코트에 2명 이상 모이면 경기가 시작됩니다`);
+      }
       else if (trigger.type === "mailbox") {
         let notes: MailNote[] = [];
         try {
@@ -412,6 +438,7 @@ export default function World({ server }: { server: ServerInfo }) {
     if (trigger.type === "info") return "ℹ️ 안내데스크 — E 키로 안내";
     if (trigger.type === "board") return "📋 게시판 — E 키로 방명록·순위 보기";
     if (trigger.type === "notice") return "📢 공지사항 — E 키로 공지 보기";
+    if (trigger.type === "portal") return `${trigger.label ?? "🌀 포탈"} — E 키로 입장`;
     return trigger.type === "enter" ? "🚪 건물 입구 — E 키로 입장" : "🚪 출구 — E 키로 나가기";
   };
 
@@ -754,12 +781,16 @@ export default function World({ server }: { server: ServerInfo }) {
       bot.bubble = "";
       bot.bubbleUntil = 0;
     }
-    // 옥상에 오면 풋살공을 코트 중앙에 소환하고 상태를 초기화한다.
+    // 옥상 풋살 상태 초기화 — 팀 배정(나=레드, 봇은 순서대로 레드/블루)과 점수 리셋.
+    if (floor.id === "roof") {
+      botTeamRef.current = new Map(bots.map((bot, index) => [bot.id, index % 2 === 0 ? "A" : "B"] as const));
+    }
     ballRef.current = { x: 11.5, y: 10, vx: 0, vy: 0 };
     ballLastTouchRef.current = null;
     ballCooldownRef.current.clear();
     botStunRef.current.clear();
     selfStunRef.current = 0;
+    futsalRef.current = { created: false, on: false, scoreA: 0, scoreB: 0, lastTeam: null, lastContestAt: 0, restart: null };
   }, [floor, world]);
 
   useEffect(() => {
@@ -771,6 +802,17 @@ export default function World({ server }: { server: ServerInfo }) {
     let raf = 0;
     let last = performance.now();
     const hasDesks = world.desks.length > 0;
+
+    /* 옥상 풋살 코트 경계 — 바닥에 그려진 라인 안쪽을 실제 플레이 영역으로 쓴다. */
+    const courtItem = floor.furniture.find((item) => item.type === "court" && item.game === "futsal");
+    const court = courtItem && courtItem.type === "court" ? courtItem.rect : { x: 2, y: 2, w: 19, h: 16 };
+    const FL = court.x + 0.55;
+    const FR = court.x + court.w - 0.55;
+    const FT = court.y + 0.55;
+    const FB = court.y + court.h - 0.55;
+    const FCX = court.x + court.w / 2;
+    const FCY = court.y + court.h / 2;
+    const GOAL_HALF = 1.05;
 
     const resize = () => {
       const dpr = Math.min(2, window.devicePixelRatio || 1);
@@ -858,13 +900,23 @@ export default function World({ server }: { server: ServerInfo }) {
         }
         if (now > bot.turnAt) {
           const ball = ballRef.current;
-          const distToBall = floor.id === "roof" ? Math.hypot(bot.x - ball.x, bot.y - ball.y) : Infinity;
-          if (distToBall < 6) {
+          const fs = futsalRef.current;
+          const chaseBall = floor.id === "roof" && fs.on;
+          const distToBall = chaseBall ? Math.hypot(bot.x - ball.x, bot.y - ball.y) : Infinity;
+          if (distToBall < 12) {
             // 옥상에서는 봇들도 공을 향해 달려들어 유저와 경합한다.
             const angle = Math.atan2(ball.y - bot.y, ball.x - bot.x);
             bot.dx = Math.cos(angle);
             bot.dy = Math.sin(angle);
             bot.turnAt = now + 600 + Math.random() * 800;
+          } else if (floor.id === "roof" && fs.created && !fs.on) {
+            // 경기 시작 전 — 봇들이 코트로 모여들어 2명 이상 조건을 채운다.
+            const tx = FCX + (Math.random() - 0.5) * 6;
+            const ty = FCY + (Math.random() - 0.5) * 5;
+            const angle = Math.atan2(ty - bot.y, tx - bot.x);
+            bot.dx = Math.cos(angle);
+            bot.dy = Math.sin(angle);
+            bot.turnAt = now + 500 + Math.random() * 600;
           } else {
             const angle = Math.random() * Math.PI * 2;
             bot.dx = Math.cos(angle);
@@ -874,10 +926,17 @@ export default function World({ server }: { server: ServerInfo }) {
         }
         const nextX = bot.x + bot.dx * BOT_SPEED * dt;
         const nextY = bot.y + bot.dy * BOT_SPEED * dt;
+        const wasInCourt =
+          floor.id === "roof" && bot.x > FL && bot.x < FR && bot.y > FT && bot.y < FB;
         if (walkable(world, nextX, bot.y, hasDesks)) bot.x = nextX;
         else bot.dx = -bot.dx;
         if (walkable(world, bot.x, nextY, hasDesks)) bot.y = nextY;
         else bot.dy = -bot.dy;
+        // 경기 중에는 코트 안에 있던 봇이 밖으로 나가 경기를 멈추지 않게 코트 안에 묶어 둔다.
+        if (wasInCourt && futsalRef.current.on) {
+          bot.x = clamp(bot.x, FL + 0.25, FR - 0.25);
+          bot.y = clamp(bot.y, FT + 0.25, FB - 0.25);
+        }
 
         if (now > bot.bubbleUntil && Math.random() < 0.0016) {
           bot.bubble = BOT_LINES[Math.floor(Math.random() * BOT_LINES.length)];
@@ -885,69 +944,168 @@ export default function World({ server }: { server: ServerInfo }) {
         }
       }
 
-      // 옥상 풋살공 — 닿으면 굴러가고, 0.4초 안에 둘이 경합하면 둘 다 기절한다.
+      // 옥상 풋살 — 코트에 2명 이상 모이면 활성화. 골·코너킥·골킥·스로인·경합 기절 처리.
       if (floor.id === "roof") {
-        const ball = ballRef.current;
-        ball.x += ball.vx * dt;
-        ball.y += ball.vy * dt;
-        const damping = Math.exp(-2.6 * dt);
-        ball.vx *= damping;
-        ball.vy *= damping;
+        let ball = ballRef.current;
+        const fs = futsalRef.current;
+        const teamOf = (id: string): "A" | "B" => (id === "self" ? "A" : botTeamRef.current.get(id) ?? "B");
+        const inCourt = (x: number, y: number) => x > FL && x < FR && y > FT && y < FB;
 
-        if (!walkable(world, ball.x, ball.y, hasDesks)) {
-          ball.x -= ball.vx * dt;
-          ball.y -= ball.vy * dt;
-          if (!walkable(world, ball.x + ball.vx * dt, ball.y, hasDesks)) ball.vx = -ball.vx * 0.55;
-          if (!walkable(world, ball.x, ball.y + ball.vy * dt, hasDesks)) ball.vy = -ball.vy * 0.55;
-        }
-
-        const stun = (id: string) => {
-          const until = now + 1500;
-          if (id === "self") {
-            selfStunRef.current = until;
-            pathRef.current = [];
-          } else {
-            botStunRef.current.set(id, until);
-          }
-        };
-
-        const touchers: { id: string; x: number; y: number }[] = [];
-        if (!selfStunned && Math.hypot(player.x - ball.x, player.y - ball.y) < 0.62) {
-          touchers.push({ id: "self", x: player.x, y: player.y });
-        }
+        const inside: { id: string; x: number; y: number; team: "A" | "B" }[] = [];
+        if (inCourt(player.x, player.y)) inside.push({ id: "self", x: player.x, y: player.y, team: "A" });
         for (const bot of bots) {
-          if ((botStunRef.current.get(bot.id) ?? 0) > now) continue;
-          if (Math.hypot(bot.x - ball.x, bot.y - ball.y) < 0.62) {
-            touchers.push({ id: bot.id, x: bot.x, y: bot.y });
+          if (inCourt(bot.x, bot.y)) inside.push({ id: bot.id, x: bot.x, y: bot.y, team: teamOf(bot.id) });
+        }
+
+        if (inside.length > 0 && !fs.created) {
+          fs.created = true;
+          showToast("⚽ 풋살장 준비 완료 — 코트에 2명 이상 모이면 경기가 시작됩니다");
+        }
+        const shouldOn = inside.length >= 2;
+        if (shouldOn !== fs.on) {
+          fs.on = shouldOn;
+          fs.restart = null;
+          fs.lastTeam = null;
+          ballRef.current = { x: FCX, y: FCY, vx: 0, vy: 0 };
+          ballLastTouchRef.current = null;
+          if (shouldOn) {
+            fs.scoreA = 0;
+            fs.scoreB = 0;
+            showToast(`⚽ 풋살 시작! ${inside.length}명 참가 — 공을 몰아 상대 골대에 넣으세요`);
+          } else {
+            showToast("⏸ 풋살 대기 — 코트에 2명 이상 모이면 시작됩니다");
           }
         }
 
-        if (touchers.length > 0) {
-          const first = touchers[0];
-          const last = ballLastTouchRef.current;
-          if (last && last.id !== first.id && now - last.at < 420) {
-            stun(last.id);
-            stun(first.id);
+        // 활성/비활성 전환으로 공을 새로 소환했을 수 있으니 최신 참조를 다시 잡는다.
+        ball = ballRef.current;
+
+        if (fs.created && fs.on) {
+          const stun = (id: string) => {
+            const until = now + 1500;
+            if (id === "self") {
+              selfStunRef.current = until;
+              pathRef.current = [];
+            } else {
+              botStunRef.current.set(id, until);
+            }
+          };
+
+          if (fs.restart) {
+            // 세트피스: 공을 지정 위치에 고정하고, 시간이 되면 그 팀 선수가 차서 재개한다.
+            ball.x = fs.restart.x;
+            ball.y = fs.restart.y;
             ball.vx = 0;
             ball.vy = 0;
-            ballLastTouchRef.current = null;
-            showToast("⚽ 몸싸움! 둘 다 잠시 기절했습니다");
-          } else if (now > (ballCooldownRef.current.get(first.id) ?? 0)) {
-            let dx = ball.x - first.x;
-            let dy = ball.y - first.y;
-            const len = Math.hypot(dx, dy);
-            if (len < 0.05) {
-              const angle = Math.random() * Math.PI * 2;
-              dx = Math.cos(angle);
-              dy = Math.sin(angle);
-            } else {
-              dx /= len;
-              dy /= len;
+            if (now >= fs.restart.at) {
+              const team = fs.restart.team;
+              const mates = inside.filter((p) => p.team === team);
+              const taker = (mates.length ? mates : inside).sort(
+                (a, b) => Math.hypot(a.x - ball.x, a.y - ball.y) - Math.hypot(b.x - ball.x, b.y - ball.y)
+              )[0];
+              const tx = FCX + (Math.random() - 0.5) * 3;
+              const ty = FCY + (Math.random() - 0.5) * 3;
+              const dx = tx - ball.x;
+              const dy = ty - ball.y;
+              const len = Math.hypot(dx, dy) || 1;
+              ball.vx = (dx / len) * 9.5;
+              ball.vy = (dy / len) * 9.5;
+              ballLastTouchRef.current = { id: taker?.id ?? "self", at: now, team };
+              fs.lastTeam = team;
+              fs.restart = null;
             }
-            ball.vx = dx * 8.5;
-            ball.vy = dy * 8.5;
-            ballCooldownRef.current.set(first.id, now + 450);
-            ballLastTouchRef.current = { id: first.id, at: now };
+          } else {
+            ball.x += ball.vx * dt;
+            ball.y += ball.vy * dt;
+            const damping = Math.exp(-1.7 * dt);
+            ball.vx *= damping;
+            ball.vy *= damping;
+
+            const overLeft = ball.x <= FL;
+            const overRight = ball.x >= FR;
+            const overTop = ball.y <= FT;
+            const overBottom = ball.y >= FB;
+
+            if (overLeft || overRight) {
+              const inGoal = Math.abs(ball.y - FCY) <= GOAL_HALF;
+              const defTeam: "A" | "B" = overLeft ? "B" : "A"; // 왼쪽 골대는 블루 수비
+              if (inGoal) {
+                const scorer: "A" | "B" = overLeft ? "A" : "B";
+                if (scorer === "A") fs.scoreA += 1;
+                else fs.scoreB += 1;
+                fs.lastTeam = null;
+                fs.restart = null;
+                ballRef.current = { x: FCX, y: FCY, vx: 0, vy: 0 };
+                ballLastTouchRef.current = null;
+                showToast(`🥅 골! ${scorer === "A" ? "레드" : "블루"} — ${fs.scoreA} : ${fs.scoreB}`);
+              } else if (fs.lastTeam === defTeam) {
+                // 수비팀이 자기 골라인 밖으로 걷어냄 → 공격팀 코너킥
+                const team: "A" | "B" = overLeft ? "A" : "B";
+                const cx = overLeft ? FL + 0.25 : FR - 0.25;
+                const cy = ball.y < FCY ? FT + 0.25 : FB - 0.25;
+                fs.restart = { kind: "corner", team, x: cx, y: cy, at: now + 1200 };
+                ballRef.current = { x: cx, y: cy, vx: 0, vy: 0 };
+                showToast(`⛳ 코너킥 — ${team === "A" ? "레드" : "블루"}`);
+              } else {
+                // 공격팀이 밀어냄 → 수비팀 골킥
+                const gx = overLeft ? FL + 1.4 : FR - 1.4;
+                fs.restart = { kind: "goalkick", team: defTeam, x: gx, y: FCY, at: now + 900 };
+                ballRef.current = { x: gx, y: FCY, vx: 0, vy: 0 };
+                showToast(`🧤 골킥 — ${defTeam === "A" ? "레드" : "블루"}`);
+              }
+            } else if (overTop || overBottom) {
+              // 터치라인 밖 → 마지막 터치의 반대 팀 스로인
+              const team: "A" | "B" = fs.lastTeam === "A" ? "B" : "A";
+              const sx = clamp(ball.x, FL + 0.7, FR - 0.7);
+              const sy = overTop ? FT + 0.25 : FB - 0.25;
+              fs.restart = { kind: "throwin", team, x: sx, y: sy, at: now + 1100 };
+              ballRef.current = { x: sx, y: sy, vx: 0, vy: 0 };
+              showToast(`🙌 스로인 — ${team === "A" ? "레드" : "블루"}`);
+            } else {
+              const touchers: { id: string; x: number; y: number; team: "A" | "B" }[] = [];
+              if (!selfStunned && Math.hypot(player.x - ball.x, player.y - ball.y) < 0.62) {
+                touchers.push({ id: "self", x: player.x, y: player.y, team: "A" });
+              }
+              for (const bot of bots) {
+                if ((botStunRef.current.get(bot.id) ?? 0) > now) continue;
+                if (Math.hypot(bot.x - ball.x, bot.y - ball.y) < 0.62) {
+                  touchers.push({ id: bot.id, x: bot.x, y: bot.y, team: teamOf(bot.id) });
+                }
+              }
+
+              if (touchers.length > 0) {
+                const first = touchers[0];
+                const rival = touchers.find((t) => t.id !== first.id && t.team !== first.team);
+                if (rival && now - fs.lastContestAt > 1600) {
+                  // 상대 팀 두 선수가 공을 사이에 두고 경합 → 둘 다 기절
+                  fs.lastContestAt = now;
+                  stun(first.id);
+                  stun(rival.id);
+                  ball.vx = 0;
+                  ball.vy = 0;
+                  ballLastTouchRef.current = null;
+                  fs.lastTeam = null;
+                  showToast("⚽ 몸싸움! 상대 선수와 경합해 둘 다 잠시 기절했습니다");
+                } else if (now > (ballCooldownRef.current.get(first.id) ?? 0)) {
+                  let dx = ball.x - first.x;
+                  let dy = ball.y - first.y;
+                  const len = Math.hypot(dx, dy);
+                  if (len < 0.05) {
+                    const angle = Math.random() * Math.PI * 2;
+                    dx = Math.cos(angle);
+                    dy = Math.sin(angle);
+                  } else {
+                    dx /= len;
+                    dy /= len;
+                  }
+                  ball.vx = dx * 8.5;
+                  ball.vy = dy * 8.5;
+                  ballCooldownRef.current.set(first.id, now + 450);
+                  ballLastTouchRef.current = { id: first.id, at: now, team: first.team };
+                  fs.lastTeam = first.team;
+                }
+              }
+            }
           }
         }
       }
@@ -957,7 +1115,10 @@ export default function World({ server }: { server: ServerInfo }) {
       const triggerKey = trigger ? floor.triggers.indexOf(trigger) : -1;
       if (triggerKey !== nearTriggerRef.current) {
         nearTriggerRef.current = triggerKey;
-        if (trigger && !dialogOpenRef.current && !seatedRef.current && now > floorLockRef.current) handleTrigger(trigger);
+        if (trigger && !dialogOpenRef.current && !seatedRef.current && now > floorLockRef.current) {
+          // 포탈은 지나가다 자동으로 빨려 들어가지 않도록 E 키로만 입장한다.
+          if (trigger.type !== "portal") handleTrigger(trigger);
+        }
       }
 
       const nextHint = seatedRef.current
@@ -968,10 +1129,11 @@ export default function World({ server }: { server: ServerInfo }) {
             ? "🪑 내 자리 — E 키로 한줄 남기기"
             : seatNear(player.x, player.y)
               ? "🍽️ 의자 — E 키로 앉기"
-              : floor.id === "roof" &&
-                  Math.hypot(player.x - ballRef.current.x, player.y - ballRef.current.y) < 1.1
-                ? "⚽ 풋살공 — 닿으면 공이 움직입니다"
-                : `${floor.label} ${floor.name} · WASD / 방향키로 이동 · 입구에 닿으면 열립니다`;
+              : floor.id === "roof" && futsalRef.current.on && player.x > FL && player.x < FR && player.y > FT && player.y < FB
+                ? "⚽ 풋살 경기 중 — 상대 선수와 공을 경합하면 둘 다 기절합니다"
+                : floor.id === "roof" && futsalRef.current.created
+                  ? "⚽ 풋살 대기 — 코트에 2명 이상 모이면 경기가 시작됩니다"
+                  : `${floor.label} ${floor.name} · WASD / 방향키로 이동 · 입구에 닿으면 열립니다`;
       if (nextHint !== lastHintRef.current) {
         lastHintRef.current = nextHint;
         setHint(nextHint);
@@ -1016,8 +1178,9 @@ export default function World({ server }: { server: ServerInfo }) {
         });
       }
 
-      // 옥상 풋살공
-      if (floor.id === "roof") {
+      // 옥상 풋살 — 포탈로 입장(생성)한 뒤부터 공을 그린다.
+      if (floor.id === "roof" && futsalRef.current.created) {
+        const fs = futsalRef.current;
         const ball = ballRef.current;
         const bx = ball.x * TILE + TILE / 2;
         const by = ball.y * TILE + TILE / 2;
@@ -1041,6 +1204,67 @@ export default function World({ server }: { server: ServerInfo }) {
           context.beginPath();
           context.arc(bx + Math.cos(angle) * 6, by + Math.sin(angle) * 6, 1.8, 0, Math.PI * 2);
           context.fill();
+        }
+
+        // 스코어보드
+        const scoreText = `레드 ${fs.scoreA} : ${fs.scoreB} 블루`;
+        context.font = "800 12px system-ui, sans-serif";
+        const scoreW = context.measureText(scoreText).width;
+        const scoreX = FCX * TILE + TILE / 2;
+        const scoreY = (court.y + 0.55) * TILE;
+        context.fillStyle = "rgba(15,23,42,0.72)";
+        context.beginPath();
+        context.roundRect(scoreX - scoreW / 2 - 10, scoreY - 11, scoreW + 20, 22, 11);
+        context.fill();
+        context.fillStyle = "#f8fafc";
+        context.textAlign = "center";
+        context.textBaseline = "middle";
+        context.fillText(scoreText, scoreX, scoreY);
+        context.textBaseline = "top";
+        context.textAlign = "left";
+
+        // 세트피스 위치 표시
+        if (fs.restart) {
+          const rx = fs.restart.x * TILE + TILE / 2;
+          const ry = fs.restart.y * TILE + TILE / 2;
+          const pulse = 12 + Math.sin(now / 160) * 3;
+          context.strokeStyle = fs.restart.team === "A" ? "#ef4444" : "#3b82f6";
+          context.lineWidth = 2;
+          context.beginPath();
+          context.arc(rx, ry, pulse, 0, Math.PI * 2);
+          context.stroke();
+          const label = fs.restart.kind === "corner" ? "코너킥" : fs.restart.kind === "goalkick" ? "골킥" : "스로인";
+          context.font = "800 11px system-ui, sans-serif";
+          const lw = context.measureText(label).width;
+          context.fillStyle = fs.restart.team === "A" ? "#ef4444" : "#3b82f6";
+          context.beginPath();
+          context.roundRect(rx - lw / 2 - 7, ry - 30, lw + 14, 18, 9);
+          context.fill();
+          context.fillStyle = "#ffffff";
+          context.textAlign = "center";
+          context.textBaseline = "middle";
+          context.fillText(label, rx, ry - 21);
+          context.textBaseline = "top";
+          context.textAlign = "left";
+        }
+
+        // 대기 안내 (2명 미만)
+        if (!fs.on) {
+          const waitText = "2명 이상 모이면 경기 시작";
+          context.font = "700 11px system-ui, sans-serif";
+          const ww = context.measureText(waitText).width;
+          const wx = FCX * TILE + TILE / 2;
+          const wy = FCY * TILE + TILE / 2 + 26;
+          context.fillStyle = "rgba(15,23,42,0.55)";
+          context.beginPath();
+          context.roundRect(wx - ww / 2 - 9, wy - 10, ww + 18, 20, 10);
+          context.fill();
+          context.fillStyle = "#f8fafc";
+          context.textAlign = "center";
+          context.textBaseline = "middle";
+          context.fillText(waitText, wx, wy);
+          context.textBaseline = "top";
+          context.textAlign = "left";
         }
       }
 
@@ -1089,6 +1313,16 @@ export default function World({ server }: { server: ServerInfo }) {
           drawY += (dy / len) * 4;
           anchorX = drawX;
           anchorY = drawY;
+        }
+
+        // 풋살 팀 표시 — 레드(나·짝수 봇) / 블루(홀수 봇)
+        if (floor.id === "roof" && futsalRef.current.created) {
+          const team = entity.self ? "A" : botTeamRef.current.get(entity.id) ?? "B";
+          context.strokeStyle = team === "A" ? "#ef4444" : "#3b82f6";
+          context.lineWidth = 2.5;
+          context.beginPath();
+          context.ellipse(drawX, drawY + 13, 11, 4.5, 0, 0, Math.PI * 2);
+          context.stroke();
         }
 
         drawCharacter(context, drawX, drawY, entity.look, {
