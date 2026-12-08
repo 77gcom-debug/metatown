@@ -24,18 +24,25 @@ const PHASE_TITLE: Record<MafiaState["phase"], string> = {
 
 export default function MafiaGame({
   roster,
+  autoJoin = false,
   minimized,
   onMinimize,
   onExit,
   onStatus,
 }: {
   roster: { id: string; name: string }[];
+  /** 초대를 수락해 들어왔으면 로비에서 바로 '참가함' 상태로 시작한다. */
+  autoJoin?: boolean;
   minimized: boolean;
   onMinimize: () => void;
   onExit: () => void;
   onStatus: (running: boolean, ids: string[]) => void;
 }) {
-  const [lobby, setLobby] = useState<{ joined: string[]; feed: string[] }>({ joined: [], feed: [] });
+  const [lobby, setLobby] = useState<{ joined: string[]; feed: string[] }>(() =>
+    autoJoin
+      ? { joined: ["self"], feed: ["초대를 수락해 참가했습니다 — 곧 게임을 시작할 수 있습니다"] }
+      : { joined: [], feed: [] }
+  );
   const [game, setGame] = useState<MafiaState | null>(null);
   const [target, setTarget] = useState<number | null>(null);
   const [activeIds, setActiveIds] = useState<string[]>([]);

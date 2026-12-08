@@ -231,6 +231,9 @@ export default function World({ server }: { server: ServerInfo }) {
   const [duelRoom, setDuelRoom] = useState<string | null>(null);
   const duelRoomRef = useRef<string | null>(null);
   const [duelOpponents, setDuelOpponents] = useState<Record<string, { name: string; score: number; done: boolean }>>({});
+  // 마피아 초대 — 버튼을 누르면 참여 여부를 먼저 묻는다.
+  const [joinPrompt, setJoinPrompt] = useState<(InviteNotice & { joined: string[] }) | null>(null);
+  const [mafiaAutoJoin, setMafiaAutoJoin] = useState(false);
   // 이름에 '나무'가 들어온 사람이 있으면 공원 가운데 나무만 숨긴다.
   const hideBossTree = useMemo(() => {
     const names = [profile?.name ?? "", ...members.map((member) => member.name)];
@@ -564,7 +567,10 @@ export default function World({ server }: { server: ServerInfo }) {
   const joinInvite = useCallback(
     (roomId: string) => {
       const room = invitesMapRef.current.get(roomId);
-      if (!room) return;
+      if (!room) {
+        showToast("초대가 이미 마감되었습니다");
+        return;
+      }
       const spot = multiSpot(room.gameId);
       if (!spot) {
         removeInvite(roomId);
@@ -590,6 +596,8 @@ export default function World({ server }: { server: ServerInfo }) {
       setDuelRoom(roomId);
       setDuelOpponents({});
       if (spot.id === "mafia") {
+        // 초대를 수락하면 로비에서 바로 '참가함' 상태가 된다.
+        setMafiaAutoJoin(true);
         setMafiaMounted(true);
         setMafiaMinimized(false);
       } else if (spot.id === "futsal") {
@@ -2153,6 +2161,7 @@ export default function World({ server }: { server: ServerInfo }) {
         <button
           className="mt-btn"
           onClick={() => {
+            setMafiaAutoJoin(false);
             setMafiaMounted(true);
             setMafiaMinimized(false);
             sendGameInvite("mafia");
@@ -2184,7 +2193,15 @@ export default function World({ server }: { server: ServerInfo }) {
                       {invite.hostName} 님 · {invite.joined.length}/{invite.capacity}명
                     </span>
                   </span>
-                  <button className="mt-btn mt-btn-accent" disabled={full} onClick={() => joinInvite(invite.roomId)}>
+                  <button
+                    className="mt-btn mt-btn-accent"
+                    disabled={full}
+                    onClick={() => {
+                      // 마피아는 바로 입장하지 않고 참여 여부를 먼저 묻는다.
+                      if (invite.gameId === "mafia") setJoinPrompt(invite);
+                      else joinInvite(invite.roomId);
+                    }}
+                  >
                     {full ? "마감" : "참가"}
                   </button>
                   <button className="mt-invite-close" onClick={() => removeInvite(invite.roomId)} aria-label="닫기">
@@ -2193,6 +2210,41 @@ export default function World({ server }: { server: ServerInfo }) {
                 </div>
               );
             })}
+        </div>
+      )}
+
+      {joinPrompt && (
+        <div className="mt-backdrop" onClick={(event) => event.target === event.currentTarget && setJoinPrompt(null)}>
+          <div className="mt-modal mt-join-prompt" role="dialog" aria-modal="true" aria-labelledby="mt-join-title">
+            <div className="mt-modal-head">
+              <div>
+                <h2 id="mt-join-title">🕵️ 마피아 게임 초대</h2>
+                <p>
+                  {joinPrompt.hostName} 님이 참가자를 모집 중입니다 ({joinPrompt.joined.length}/{joinPrompt.capacity}명)
+                  <br />
+                  참여하시겠습니까?
+                </p>
+              </div>
+              <button className="mt-close" onClick={() => setJoinPrompt(null)} aria-label="닫기">
+                ×
+              </button>
+            </div>
+            <div className="mt-actions">
+              <button className="mt-btn" onClick={() => setJoinPrompt(null)}>
+                취소
+              </button>
+              <button
+                className="mt-btn mt-btn-accent"
+                onClick={() => {
+                  const invite = joinPrompt;
+                  setJoinPrompt(null);
+                  joinInvite(invite.roomId);
+                }}
+              >
+                참여하기
+              </button>
+            </div>
+          </div>
         </div>
       )}
 
@@ -2235,11 +2287,13 @@ export default function World({ server }: { server: ServerInfo }) {
       {mafiaMounted && (
         <MafiaGame
           roster={mafiaRoster}
+          autoJoin={mafiaAutoJoin}
           minimized={mafiaMinimized}
           onMinimize={() => setMafiaMinimized(true)}
           onExit={() => {
             setMafiaMounted(false);
             setMafiaMinimized(false);
+            setMafiaAutoJoin(false);
             mafiaRunningRef.current = false;
             mafiaIdsRef.current = new Set();
             setMafiaRunning(false);

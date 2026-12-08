@@ -1453,6 +1453,11 @@ button {
   cursor: pointer;
 }
 
+/* 마피아 초대 참여 확인 */
+.mt-join-prompt {
+  max-width: 380px;
+}
+
 /* 대전 점수 동기화 패널 */
 .mg-duel {
   margin: 0 0 10px;
