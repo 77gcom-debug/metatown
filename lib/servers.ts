@@ -20,28 +20,12 @@ const PROFILE_KEY = "metatown:profile";
 
 const SEED_SERVERS: ServerInfo[] = [
   {
-    id: "seed-office",
-    name: "메타 오피스",
+    id: "gascompany",
+    name: "게컴",
     themeId: "office",
-    owner: "오마이타운",
+    owner: "게컴",
     ownerId: "system",
     createdAt: 1764000000000,
-  },
-  {
-    id: "seed-cafe",
-    name: "별빛 카페",
-    themeId: "cafe",
-    owner: "카페지기",
-    ownerId: "system",
-    createdAt: 1764000100000,
-  },
-  {
-    id: "seed-night",
-    name: "네온 시티",
-    themeId: "night",
-    owner: "네온시티",
-    ownerId: "system",
-    createdAt: 1764000200000,
   },
 ];
 
