@@ -88,6 +88,21 @@ const DEFAULT_NOTICE: NoticeContent = {
 const SPEED = 4.4;
 const BOT_SPEED = 1.3;
 
+/** Presence 키는 탭마다 달라야 같은 브라우저의 두 탭도 서로 보인다. */
+function tabUserKey(baseId: string): string {
+  if (typeof window === "undefined") return baseId;
+  try {
+    let tab = sessionStorage.getItem("metatown:tab");
+    if (!tab) {
+      tab = Math.random().toString(36).slice(2, 8);
+      sessionStorage.setItem("metatown:tab", tab);
+    }
+    return `${baseId}~${tab}`;
+  } catch {
+    return baseId;
+  }
+}
+
 function rgba(hex: string, alpha: number) {
   const value = hex.replace("#", "");
   const full = value.length === 3 ? value.split("").map((c) => c + c).join("") : value;
@@ -743,7 +758,7 @@ export default function World({ server }: { server: ServerInfo }) {
   useEffect(() => {
     const net = connectWorldNet({
       serverId: server.id,
-      userId: kakaoUser?.id ?? "guest",
+      userId: tabUserKey(kakaoUser?.id ?? "guest"),
       onPlayers: (players) => {
         const map = remoteRef.current;
         const seen = new Set(players.map((player) => player.id));
