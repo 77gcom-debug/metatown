@@ -1139,6 +1139,14 @@ export default function World({ server }: { server: ServerInfo }) {
         for (const bot of bots) {
           if (inCourt(bot.x, bot.y)) inside.push({ id: bot.id, x: bot.x, y: bot.y, team: teamOf(bot.id) });
         }
+        // 실제 접속자(옥상에 있는 원격 캐릭터)도 경기 인원에 포함한다.
+        const roofRemotes: { id: string; x: number; y: number; team: "A" | "B" }[] = [];
+        for (const entry of remoteRef.current.values()) {
+          if (entry.state.floorId !== "roof") continue;
+          const mate = { id: entry.state.id, x: entry.x, y: entry.y, team: teamOf(entry.state.id) };
+          roofRemotes.push(mate);
+          if (inCourt(mate.x, mate.y)) inside.push(mate);
+        }
 
         if (inside.length > 0 && !fs.created) {
           fs.created = true;
@@ -1253,6 +1261,13 @@ export default function World({ server }: { server: ServerInfo }) {
                 if ((botStunRef.current.get(bot.id) ?? 0) > now) continue;
                 if (Math.hypot(bot.x - ball.x, bot.y - ball.y) < 0.62) {
                   touchers.push({ id: bot.id, x: bot.x, y: bot.y, team: teamOf(bot.id) });
+                }
+              }
+              // 원격 실제 접속자도 공을 차고 경합한다.
+              for (const mate of roofRemotes) {
+                if ((botStunRef.current.get(mate.id) ?? 0) > now) continue;
+                if (Math.hypot(mate.x - ball.x, mate.y - ball.y) < 0.62) {
+                  touchers.push(mate);
                 }
               }
 
