@@ -169,11 +169,11 @@ export default function World({ server }: { server: ServerInfo }) {
   const [authReady, setAuthReady] = useState(false);
   const [netOnline, setNetOnline] = useState(false);
   const [netStatus, setNetStatus] = useState("");
-  const [members, setMembers] = useState<string[]>([]);
+  const [members, setMembers] = useState<{ id: string; name: string }[]>([]);
   const [netCount, setNetCount] = useState(0);
   // 이름에 '나무'가 들어온 사람이 있으면 공원 가운데 나무만 숨긴다.
   const hideBossTree = useMemo(() => {
-    const names = [profile?.name ?? "", ...members];
+    const names = [profile?.name ?? "", ...members.map((member) => member.name)];
     return names.some((name) => name.includes("나무"));
   }, [profile?.name, members]);
   const renderFloor = useMemo(() => {
@@ -237,25 +237,31 @@ export default function World({ server }: { server: ServerInfo }) {
 
   const seatMembers = useMemo<SeatMember[]>(() => {
     const list: SeatMember[] = [];
-    if (kakaoUser) list.unshift({ id: kakaoUser.id, name: kakaoUser.nickname });
+    if (kakaoUser) list.push({ id: kakaoUser.id, name: kakaoUser.nickname });
+    for (const member of members) {
+      if (member.id === kakaoUser?.id) continue;
+      list.push({ id: member.id, name: member.name });
+    }
     return list;
-  }, [kakaoUser]);
+  }, [kakaoUser, members]);
 
   const seatCount = seatMembers.length + 5;
+  // 회의실 좌석은 현재 접속 인원 + 3 으로 항상 맞춘다.
+  const meetingSeatCount = seatMembers.length + 3;
   const activeDesks = useMemo(() => floor.world.desks.slice(0, seatCount), [floor, seatCount]);
   const world = useMemo(
     () => (floor.id === "office" ? { ...floor.world, desks: activeDesks } : floor.world),
     [floor, activeDesks]
   );
 
-  // 회의실 긴 테이블 — 의자 수는 유저 수+5(seatCount)로 동적 배치한다.
+  // 회의실 긴 테이블 — 의자 수는 접속 인원+3(meetingSeatCount)로 동적 배치한다.
   const meetingTable = useMemo(
     () => floor.furniture.find((f) => f.type === "conferenceTable") ?? null,
     [floor]
   );
   const meetingSeats = useMemo(
-    () => (meetingTable ? conferenceSeats(meetingTable.rect, seatCount, MEETING_TITLES) : []),
-    [meetingTable, seatCount]
+    () => (meetingTable ? conferenceSeats(meetingTable.rect, meetingSeatCount, MEETING_TITLES) : []),
+    [meetingTable, meetingSeatCount]
   );
 
   // 테이블 4인석 + 회의실 좌석 중 실제로 걸어가 앉을 수 있는 자리만 추린다.
@@ -796,7 +802,7 @@ export default function World({ server }: { server: ServerInfo }) {
             waveUntil: prev?.waveUntil ?? 0,
           });
         }
-        setMembers(players.map((player) => player.name));
+        setMembers(players.map((player) => ({ id: player.id, name: player.name })));
         setNetCount((count) => (count === map.size ? count : map.size));
       },
       onPos: (pos) => {
@@ -1383,8 +1389,8 @@ export default function World({ server }: { server: ServerInfo }) {
 
       drawFloorScene(context, renderFloorRef.current, theme);
       if (meetingTable) {
-        // 회의실: 유저 수+5 의자와 직책(이사·대표·전무) 명패
-        drawConferenceChairs(context, meetingTable.rect, seatCount, MEETING_TITLES);
+        // 회의실: 접속 인원+3 의자와 직책(이사·대표·전무) 명패
+        drawConferenceChairs(context, meetingTable.rect, meetingSeatCount, MEETING_TITLES);
       }
       for (const desk of activeDesks) {
         drawDesk(context, desk.x * TILE + TILE / 2, desk.y * TILE + TILE / 2, desk.variant);
@@ -1750,7 +1756,7 @@ export default function World({ server }: { server: ServerInfo }) {
       cancelAnimationFrame(raf);
       observer.disconnect();
     };
-  }, [authReady, kakaoUser, floor, handleTrigger, theme, selfDeskNear, seatOwners, deskNotes, world, activeDesks, seatNear, standUp, meetingTable, seatCount]);
+  }, [authReady, kakaoUser, floor, handleTrigger, theme, selfDeskNear, seatOwners, deskNotes, world, activeDesks, seatNear, standUp, meetingTable, seatCount, meetingSeatCount]);
 
   const enterTown = () => {
     const name = draftName.trim().slice(0, 10) || "사원";
@@ -1901,7 +1907,7 @@ export default function World({ server }: { server: ServerInfo }) {
           접속 {netCount + 1}명{netOnline ? "" : ` · 오프라인(${netStatus || "?"})`}
         </div>
         <div className="mt-pill" title="접속 중인 멤버">
-          멤버 {[profile?.name ?? "나", ...members].join(", ")}
+          멤버 {[profile?.name ?? "나", ...members.map((member) => member.name)].join(", ")}
         </div>
         {owner && (
           <button
