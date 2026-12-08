@@ -14,6 +14,11 @@ export function readKakaoUser(): KakaoUser | null {
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<KakaoUser>;
     if (!parsed || typeof parsed.id !== "string" || typeof parsed.nickname !== "string") return null;
+    // 예전 카카오 데모 체험 세션은 더 이상 쓰지 않는다.
+    if (parsed.nickname === "카카오 체험 유저" || parsed.id.startsWith("demo-")) {
+      localStorage.removeItem(USER_KEY);
+      return null;
+    }
     return {
       id: parsed.id,
       nickname: parsed.nickname,
@@ -64,10 +69,7 @@ export function consumeKakaoRedirect(): { user: KakaoUser | null; error: boolean
   let user = readKakaoUser();
   let error = false;
 
-  if (status === "demo") {
-    user = { id: `demo-${Date.now().toString(36)}`, nickname: "카카오 체험 유저", provider: "demo" };
-    saveKakaoUser(user);
-  } else if (status === "ok") {
+  if (status === "ok") {
     user = {
       id: url.searchParams.get("id") || "kakao",
       nickname: url.searchParams.get("name") || "카카오 유저",

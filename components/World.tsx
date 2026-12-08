@@ -169,7 +169,27 @@ export default function World({ server }: { server: ServerInfo }) {
   const [authReady, setAuthReady] = useState(false);
   const [netOnline, setNetOnline] = useState(false);
   const [netStatus, setNetStatus] = useState("");
+  const [members, setMembers] = useState<string[]>([]);
   const [netCount, setNetCount] = useState(0);
+  // 이름에 '나무'가 들어온 사람이 있으면 공원 가운데 나무만 숨긴다.
+  const hideBossTree = useMemo(() => {
+    const names = [profile?.name ?? "", ...members];
+    return names.some((name) => name.includes("나무"));
+  }, [profile?.name, members]);
+  const renderFloor = useMemo(() => {
+    if (!hideBossTree) return floor;
+    return {
+      ...floor,
+      furniture: floor.furniture.filter(
+        (item) =>
+          !(item.type === "tree" && item.x === 11.6 && item.y === 18.2) &&
+          !(item.type === "label" && item.text === "🌳 나무 부장")
+      ),
+    };
+  }, [floor, hideBossTree]);
+  // 렌더 루프는 재시작 없이 최신 바닥(나무 숨김 반영)을 참조한다.
+  const renderFloorRef = useRef(renderFloor);
+  renderFloorRef.current = renderFloor;
   const [setupOpen, setSetupOpen] = useState(false);
   const [draftName, setDraftName] = useState("");
   const [draftLook, setDraftLook] = useState<Look>(DEFAULT_LOOK);
@@ -776,6 +796,7 @@ export default function World({ server }: { server: ServerInfo }) {
             waveUntil: prev?.waveUntil ?? 0,
           });
         }
+        setMembers(players.map((player) => player.name));
         setNetCount((count) => (count === map.size ? count : map.size));
       },
       onPos: (pos) => {
@@ -799,6 +820,7 @@ export default function World({ server }: { server: ServerInfo }) {
       net?.close();
       netRef.current = null;
       remoteRef.current.clear();
+      setMembers([]);
       setNetCount(0);
       setNetOnline(false);
     };
@@ -1344,7 +1366,7 @@ export default function World({ server }: { server: ServerInfo }) {
       context.scale(zoomRef.current, zoomRef.current);
       context.translate(-cam.x, -cam.y);
 
-      drawFloorScene(context, floor, theme);
+      drawFloorScene(context, renderFloorRef.current, theme);
       if (meetingTable) {
         // 회의실: 유저 수+5 의자와 직책(이사·대표·전무) 명패
         drawConferenceChairs(context, meetingTable.rect, seatCount, MEETING_TITLES);
@@ -1862,6 +1884,9 @@ export default function World({ server }: { server: ServerInfo }) {
         <div className="mt-pill" title={netOnline ? "실시간 접속 중" : `실시간 연결 실패: ${netStatus || "알 수 없음"}`}>
           <span className={netOnline ? "mt-dot" : "mt-dot mt-dot-off"} />
           접속 {netCount + 1}명{netOnline ? "" : ` · 오프라인(${netStatus || "?"})`}
+        </div>
+        <div className="mt-pill" title="접속 중인 멤버">
+          멤버 {[profile?.name ?? "나", ...members].join(", ")}
         </div>
         {owner && (
           <button

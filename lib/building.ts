@@ -250,6 +250,8 @@ function cityFloor(): Floor {
     { type: "bench", rect: { x: 30, y: 22.1, w: 2, h: 0.7 }, accent: "#8b5e34" },
     { type: "label", x: 29.8, y: 5.7, text: "🥾 등산 입구" },
     { type: "label", x: 25, y: 4.2, text: "⛰️ 계양산" },
+    // 공원 가운데 나무 — '나무'가 이름에 들어온 사람이 오면 이 나무만 사라진다.
+    { type: "label", x: 10.9, y: 17.55, text: "🌳 나무 부장" },
   ];
   const solids = [
     ...buildings
