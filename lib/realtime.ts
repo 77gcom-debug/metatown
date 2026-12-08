@@ -32,9 +32,12 @@ export function connectWorldNet(options: {
   userId: string;
   onPlayers: (players: NetPlayerState[]) => void;
   onWave: (id: string) => void;
-  onStatus?: (online: boolean) => void;
+  onStatus?: (online: boolean, status?: string) => void;
 }): WorldNet | null {
-  if (!supabase) return null;
+  if (!supabase) {
+    options.onStatus?.(false, "NO_CLIENT");
+    return null;
+  }
   const channel = supabase.channel(`metatown:${options.serverId}`, {
     config: { presence: { key: options.userId } },
   });
@@ -60,7 +63,7 @@ export function connectWorldNet(options: {
     })
     .subscribe((status) => {
       connected = status === "SUBSCRIBED";
-      options.onStatus?.(connected);
+      options.onStatus?.(connected, status);
     });
 
   return {

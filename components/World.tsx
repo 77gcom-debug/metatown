@@ -168,6 +168,7 @@ export default function World({ server }: { server: ServerInfo }) {
   const [kakaoUser, setKakaoUser] = useState<KakaoUser | null>(null);
   const [authReady, setAuthReady] = useState(false);
   const [netOnline, setNetOnline] = useState(false);
+  const [netStatus, setNetStatus] = useState("");
   const [netCount, setNetCount] = useState(0);
   const [setupOpen, setSetupOpen] = useState(false);
   const [draftName, setDraftName] = useState("");
@@ -781,8 +782,9 @@ export default function World({ server }: { server: ServerInfo }) {
         const remote = remoteRef.current.get(id);
         if (remote) remote.waveUntil = performance.now() + 1600;
       },
-      onStatus: (online) => {
+      onStatus: (online, status) => {
         setNetOnline(online);
+        setNetStatus(status ?? "");
         if (online) sendPresence(awayRef.current?.status ?? "");
       },
     });
@@ -1852,9 +1854,9 @@ export default function World({ server }: { server: ServerInfo }) {
       </div>
 
       <div className="mt-top-right">
-        <div className="mt-pill" title={netOnline ? "실시간 접속 중" : "Supabase 미연결 — NPC만 표시됩니다"}>
+        <div className="mt-pill" title={netOnline ? "실시간 접속 중" : `실시간 연결 실패: ${netStatus || "알 수 없음"}`}>
           <span className={netOnline ? "mt-dot" : "mt-dot mt-dot-off"} />
-          접속 {netCount + 1}명{netOnline ? "" : " · 오프라인"}
+          접속 {netCount + 1}명{netOnline ? "" : ` · 오프라인(${netStatus || "?"})`}
         </div>
         {owner && (
           <button
