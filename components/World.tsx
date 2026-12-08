@@ -20,7 +20,7 @@ import GameHub from "./games/GameHub";
 import MafiaGame from "./MafiaGame";
 import NicknameLogin from "./NicknameLogin";
 import { consumeKakaoRedirect, loginAsGuest, readKakaoUser, type KakaoUser } from "@/lib/auth";
-import { connectWorldNet, type NetChatMessage, type NetPlayerState, type WorldNet } from "@/lib/realtime";
+import { connectWorldNet, type NetChatMessage, type NetPlayerState, type NetStatus, type WorldNet } from "@/lib/realtime";
 import {
   cloudAddGuest,
   cloudBumpChat,
@@ -104,6 +104,38 @@ function rgba(hex: string, alpha: number) {
 
 function clamp(value: number, min: number, max: number) {
   return Math.max(min, Math.min(max, value));
+}
+
+// C 키 손흔들기 효과음 — Web Audio로 짧은 두 번의 '띵' 소리를 만든다.
+let waveAudio: AudioContext | null = null;
+function playWaveSound() {
+  try {
+    const Ctor =
+      window.AudioContext ??
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!Ctor) return;
+    waveAudio ??= new Ctor();
+    const ctx = waveAudio;
+    if (ctx.state === "suspended") void ctx.resume();
+    const start = ctx.currentTime;
+    for (let i = 0; i < 2; i += 1) {
+      const at = start + i * 0.14;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = "sine";
+      osc.frequency.setValueAtTime(i === 0 ? 880 : 1180, at);
+      osc.frequency.exponentialRampToValueAtTime(i === 0 ? 1180 : 1560, at + 0.1);
+      gain.gain.setValueAtTime(0.0001, at);
+      gain.gain.exponentialRampToValueAtTime(0.16, at + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0001, at + 0.22);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(at);
+      osc.stop(at + 0.24);
+    }
+  } catch {
+    /* 소리 재생 실패는 무시 */
+  }
 }
 
 // NPC는 두지 않는다 — 월드에는 실제 접속자만 존재한다.
@@ -292,9 +324,34 @@ export default function World({ server }: { server: ServerInfo }) {
   // 실시간 접속 — 다른 사람 캐릭터(원격)와 채널 연결 상태를 보관한다.
   const netRef = useRef<WorldNet | null>(null);
   const remoteRef = useRef<
-    Map<string, { state: NetPlayerState; x: number; y: number; bubbleUntil: number; seenAt: number }>
+    Map<string, { state: NetPlayerState; x: number; y: number; bubbleUntil: number; waveUntil: number }>
   >(new Map());
   const lastNetTrackRef = useRef(0);
+  // 창을 벗어난 상태 — busy(다른일 하는중) / away(30초 이상 자리비움)
+  const awayRef = useRef<{ status: NetStatus } | null>(null);
+  const awayTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // C 키 손흔들기 종료 시각
+  const waveUntilRef = useRef(0);
+  const floorIdRef = useRef<FloorId>("city");
+  useEffect(() => {
+    floorIdRef.current = floorId;
+  }, [floorId]);
+
+  const sendPresence = useCallback((status: NetStatus) => {
+    const net = netRef.current;
+    const me = profileRef.current;
+    if (!net || !me) return;
+    const p = playerRef.current;
+    net.update({
+      name: me.name,
+      floorId: floorIdRef.current,
+      x: p.x,
+      y: p.y,
+      look: me.look,
+      bubble: selfBubbleRef.current.until > performance.now() ? selfBubbleRef.current.text : "",
+      status,
+    });
+  }, []);
 
   // 마피아 참가 후보 = 나 + 원래 맵의 실제 봇 캐릭터들 (참가 시 같은 맵 캐릭터에 표시/정지 적용)
   const mafiaRoster = useMemo(
@@ -720,23 +777,27 @@ export default function World({ server }: { server: ServerInfo }) {
     setSetupOpen(true);
   }, []);
 
-  // 실시간 접속 채널 — 서버 단위로 위치/채팅을 주고받는다. (Supabase 없으면 null → NPC만)
+  // 실시간 접속 채널 — Presence로 접속자 상태를 공유하고, 채팅/손흔들기는 broadcast로 주고받는다.
   useEffect(() => {
     const net = connectWorldNet({
       serverId: server.id,
       userId: kakaoUser?.id ?? "guest",
-      onPlayer: (player) => {
+      onPlayers: (players) => {
         const map = remoteRef.current;
-        const prev = map.get(player.id);
-        const bubbleUntil =
-          prev && prev.state.bubble !== player.bubble ? performance.now() + 4000 : prev?.bubbleUntil ?? 0;
-        map.set(player.id, {
-          state: player,
-          x: prev?.x ?? player.x,
-          y: prev?.y ?? player.y,
-          bubbleUntil,
-          seenAt: performance.now(),
-        });
+        const seen = new Set(players.map((player) => player.id));
+        for (const id of Array.from(map.keys())) if (!seen.has(id)) map.delete(id);
+        for (const player of players) {
+          const prev = map.get(player.id);
+          const bubbleUntil =
+            prev && prev.state.bubble !== player.bubble ? performance.now() + 4000 : prev?.bubbleUntil ?? 0;
+          map.set(player.id, {
+            state: player,
+            x: prev?.x ?? player.x,
+            y: prev?.y ?? player.y,
+            bubbleUntil,
+            waveUntil: prev?.waveUntil ?? 0,
+          });
+        }
         setNetCount((count) => (count === map.size ? count : map.size));
       },
       onChat: (message: NetChatMessage) => {
@@ -751,17 +812,69 @@ export default function World({ server }: { server: ServerInfo }) {
           remote.bubbleUntil = performance.now() + 4200;
         }
       },
-      onStatus: (online) => setNetOnline(online),
+      onWave: (id) => {
+        const remote = remoteRef.current.get(id);
+        if (remote) remote.waveUntil = performance.now() + 1600;
+      },
+      onStatus: (online) => {
+        setNetOnline(online);
+        if (online) sendPresence(awayRef.current?.status ?? "");
+      },
     });
     netRef.current = net;
     return () => {
+      net?.leave();
       net?.close();
       netRef.current = null;
       remoteRef.current.clear();
       setNetCount(0);
       setNetOnline(false);
     };
-  }, [server.id, kakaoUser?.id]);
+  }, [server.id, kakaoUser?.id, sendPresence]);
+
+  // 창을 벗어나면 '다른일 하는중', 30초 이상 유지되면 '자리비움'으로 표시한다.
+  useEffect(() => {
+    const markAway = () => {
+      if (awayRef.current) return;
+      awayRef.current = { status: "busy" };
+      sendPresence("busy");
+      if (awayTimerRef.current) clearTimeout(awayTimerRef.current);
+      awayTimerRef.current = setTimeout(() => {
+        if (!awayRef.current) return;
+        awayRef.current = { status: "away" };
+        sendPresence("away");
+      }, 30000);
+    };
+    const markBack = () => {
+      if (!awayRef.current) return;
+      awayRef.current = null;
+      if (awayTimerRef.current) {
+        clearTimeout(awayTimerRef.current);
+        awayTimerRef.current = null;
+      }
+      sendPresence("");
+    };
+    const onVisibility = () => {
+      if (document.hidden) markAway();
+      else markBack();
+    };
+    window.addEventListener("blur", markAway);
+    window.addEventListener("focus", markBack);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.removeEventListener("blur", markAway);
+      window.removeEventListener("focus", markBack);
+      document.removeEventListener("visibilitychange", onVisibility);
+      if (awayTimerRef.current) clearTimeout(awayTimerRef.current);
+    };
+  }, [sendPresence]);
+
+  // 창을 닫을 때 즉시 접속 해제 (다른 사람 화면에서 캐릭터가 바로 사라진다)
+  useEffect(() => {
+    const bye = () => netRef.current?.leave();
+    window.addEventListener("pagehide", bye);
+    return () => window.removeEventListener("pagehide", bye);
+  }, []);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -770,6 +883,12 @@ export default function World({ server }: { server: ServerInfo }) {
       const key = event.key.toLowerCase();
       if (["arrowup", "arrowdown", "arrowleft", "arrowright", " "].includes(key)) event.preventDefault();
       keysRef.current.add(key);
+      if (key === "c" && !event.repeat && !dialogOpenRef.current) {
+        // C 키 — 효과음과 함께 손을 흔든다. (다른 접속자에게도 표시)
+        waveUntilRef.current = performance.now() + 1600;
+        playWaveSound();
+        netRef.current?.sendWave();
+      }
       if (key === "e" && !dialogOpenRef.current) {
         if (seatedRef.current) {
           standUp();
@@ -993,32 +1112,27 @@ export default function World({ server }: { server: ServerInfo }) {
         }
       }
 
-      // 실시간 접속 — 내 위치를 주기적으로 알리고, 원격 캐릭터 위치를 보간·만료 처리한다.
+      // 실시간 접속 — 내 위치/상태를 주기적으로 Presence에 올리고, 원격 캐릭터 위치를 보간한다.
       const net = netRef.current;
       if (net) {
         const meNow = profileRef.current;
-        if (meNow && now - lastNetTrackRef.current > 500) {
+        if (meNow && now - lastNetTrackRef.current > 700) {
           lastNetTrackRef.current = now;
           const bubble = selfBubbleRef.current.until > now ? selfBubbleRef.current.text : "";
-          net.sendState({
+          net.update({
             name: meNow.name,
             floorId: floor.id,
             x: player.x,
             y: player.y,
             look: meNow.look,
             bubble,
+            status: awayRef.current?.status ?? "",
           });
         }
-        let dropped = false;
-        for (const [id, entry] of remoteRef.current) {
+        for (const entry of remoteRef.current.values()) {
           entry.x += (entry.state.x - entry.x) * Math.min(1, dt * 12);
           entry.y += (entry.state.y - entry.y) * Math.min(1, dt * 12);
-          if (now - entry.seenAt > 6000) {
-            remoteRef.current.delete(id);
-            dropped = true;
-          }
         }
-        if (dropped) setNetCount(remoteRef.current.size);
       }
 
       // 옥상 풋살 — 코트에 2명 이상 모이면 활성화. 골·코너킥·골킥·스로인·경합 기절 처리.
@@ -1366,7 +1480,18 @@ export default function World({ server }: { server: ServerInfo }) {
         }
       }
 
-      type Entity = { id: string; x: number; y: number; look: Look; name: string; self: boolean; bubble: string; bubbleUntil: number };
+      type Entity = {
+        id: string;
+        x: number;
+        y: number;
+        look: Look;
+        name: string;
+        self: boolean;
+        bubble: string;
+        bubbleUntil: number;
+        status?: NetStatus;
+        waving?: boolean;
+      };
       const entities: Entity[] = bots.map((bot) => ({
         id: bot.id,
         x: bot.x,
@@ -1389,6 +1514,8 @@ export default function World({ server }: { server: ServerInfo }) {
           self: false,
           bubble: entry.state.bubble ?? "",
           bubbleUntil: entry.bubbleUntil,
+          status: entry.state.status ?? "",
+          waving: entry.waveUntil > now,
         });
       }
       const me = profileRef.current;
@@ -1401,6 +1528,8 @@ export default function World({ server }: { server: ServerInfo }) {
         self: true,
         bubble: selfBubbleRef.current.text,
         bubbleUntil: selfBubbleRef.current.until,
+        status: awayRef.current?.status ?? "",
+        waving: now < waveUntilRef.current,
       });
       entities.sort((a, b) => a.y - b.y);
 
@@ -1442,6 +1571,18 @@ export default function World({ server }: { server: ServerInfo }) {
           sitting: Boolean(seat),
           scale: seat ? 0.95 : 1,
         });
+
+        // C 키 손흔들기 — 손을 흔드는 이모지가 살랑거린다.
+        if (entity.waving) {
+          context.save();
+          context.translate(drawX + 13, drawY - 16);
+          context.rotate(Math.sin(now / 70) * 0.45);
+          context.font = "16px system-ui, sans-serif";
+          context.textAlign = "center";
+          context.textBaseline = "middle";
+          context.fillText("👋", 0, 0);
+          context.restore();
+        }
 
         const label = entity.self ? `${entity.name} (나)` : entity.name;
         context.font = "700 11px system-ui, sans-serif";
@@ -1488,6 +1629,28 @@ export default function World({ server }: { server: ServerInfo }) {
           context.textAlign = "center";
           context.textBaseline = "middle";
           context.fillText(stunTag, anchorX, stunY + 9);
+        }
+
+        // 창을 벗어난 상태 — 다른일 하는중 / 자리비움
+        if (entity.status) {
+          const statusText = entity.status === "away" ? "🌙 자리비움" : "💼 다른일 하는중";
+          const statusColor = entity.status === "away" ? "#64748b" : "#f59e0b";
+          context.font = "800 11px system-ui, sans-serif";
+          const statusWidth = context.measureText(statusText).width;
+          const statusY = anchorY - 100;
+          context.fillStyle = statusColor;
+          context.beginPath();
+          context.roundRect(anchorX - statusWidth / 2 - 8, statusY, statusWidth + 16, 18, 9);
+          context.fill();
+          context.beginPath();
+          context.moveTo(anchorX - 4, statusY + 18);
+          context.lineTo(anchorX + 4, statusY + 18);
+          context.lineTo(anchorX, statusY + 24);
+          context.fill();
+          context.fillStyle = "#ffffff";
+          context.textAlign = "center";
+          context.textBaseline = "middle";
+          context.fillText(statusText, anchorX, statusY + 9);
         }
 
         if (entity.bubble && now < entity.bubbleUntil) {

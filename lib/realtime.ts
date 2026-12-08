@@ -1,7 +1,9 @@
-// 메타타운 실시간 접속 — Supabase Realtime broadcast로 위치/채팅을 주고받는다.
-// (Presence 대신 broadcast + 하트비트를 써서 상태 저장 없이 가볍게 동작한다.)
+// 메타타운 실시간 접속 — Supabase Realtime Presence로 접속자 상태를 공유하고,
+// 채팅/손흔들기는 broadcast로 주고받는다.
 import { supabase } from "./supabase";
 import type { Look } from "./look";
+
+export type NetStatus = "" | "busy" | "away";
 
 export type NetPlayerState = {
   id: string;
@@ -11,6 +13,8 @@ export type NetPlayerState = {
   y: number;
   look: Look;
   bubble?: string;
+  /** 창을 벗어나면 busy, 30초 이상이면 away */
+  status?: NetStatus;
 };
 
 export type NetChatMessage = {
@@ -21,38 +25,52 @@ export type NetChatMessage = {
 };
 
 export type WorldNet = {
-  /** 내 캐릭터 상태를 다른 접속자에게 알린다. */
-  sendState: (state: Omit<NetPlayerState, "id">) => void;
-  /** 채팅을 다른 접속자에게 보낸다. */
+  /** 내 캐릭터 상태(위치·층·상태)를 Presence로 갱신한다. */
+  update: (state: Omit<NetPlayerState, "id">) => void;
   sendChat: (message: Omit<NetChatMessage, "id">) => void;
+  sendWave: () => void;
+  /** 창을 닫을 때 즉시 접속 해제한다. */
+  leave: () => void;
   close: () => void;
 };
 
-/** Supabase가 연결되지 않았으면 null을 돌려주고, 호출부는 로컬(봇) 모드로 동작한다. */
+/** Supabase가 연결되지 않았으면 null을 돌려주고, 호출부는 로컬 모드로 동작한다. */
 export function connectWorldNet(options: {
   serverId: string;
   userId: string;
-  onPlayer: (player: NetPlayerState) => void;
+  onPlayers: (players: NetPlayerState[]) => void;
   onChat: (message: NetChatMessage) => void;
+  onWave: (id: string) => void;
   onStatus?: (online: boolean) => void;
 }): WorldNet | null {
   if (!supabase) return null;
   const channel = supabase.channel(`metatown:${options.serverId}`, {
-    config: { broadcast: { self: false } },
+    config: { presence: { key: options.userId } },
   });
-  // 소켓이 붙기 전에는 보내지 않는다. (REST 폴백으로 메시지가 새는 것을 막는다)
+  // 소켓이 붙기 전에는 보내지 않는다.
   let connected = false;
 
   channel
-    .on("broadcast", { event: "pos" }, (message) => {
-      const payload = message?.payload as NetPlayerState | undefined;
-      if (!payload || payload.id === options.userId) return;
-      options.onPlayer(payload);
+    .on("presence", { event: "sync" }, () => {
+      const state = channel.presenceState<Omit<NetPlayerState, "id">>();
+      const players: NetPlayerState[] = [];
+      for (const [key, metas] of Object.entries(state)) {
+        if (key === options.userId) continue;
+        const meta = metas[metas.length - 1];
+        if (!meta) continue;
+        players.push({ ...meta, id: key });
+      }
+      options.onPlayers(players);
     })
     .on("broadcast", { event: "chat" }, (message) => {
       const payload = message?.payload as NetChatMessage | undefined;
       if (!payload || payload.id === options.userId) return;
       options.onChat(payload);
+    })
+    .on("broadcast", { event: "wave" }, (message) => {
+      const payload = message?.payload as { id?: string } | undefined;
+      if (!payload?.id || payload.id === options.userId) return;
+      options.onWave(payload.id);
     })
     .subscribe((status) => {
       connected = status === "SUBSCRIBED";
@@ -60,13 +78,21 @@ export function connectWorldNet(options: {
     });
 
   return {
-    sendState: (state) => {
+    update: (state) => {
       if (!connected) return;
-      void channel.send({ type: "broadcast", event: "pos", payload: { ...state, id: options.userId } });
+      void channel.track({ ...state, id: options.userId });
     },
     sendChat: (message) => {
       if (!connected) return;
       void channel.send({ type: "broadcast", event: "chat", payload: { ...message, id: options.userId } });
+    },
+    sendWave: () => {
+      if (!connected) return;
+      void channel.send({ type: "broadcast", event: "wave", payload: { id: options.userId } });
+    },
+    leave: () => {
+      if (!connected) return;
+      void channel.untrack();
     },
     close: () => {
       connected = false;
