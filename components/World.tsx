@@ -3,8 +3,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { TILE, findPath, walkable } from "@/lib/world";
 import {
-  BW,
-  BH,
   ELEVATOR_FLOORS,
   FLOOR_ORDER,
   gameSpot,
@@ -54,7 +52,6 @@ import {
   TOP_COLORS,
   drawCharacter,
   isPremiumTop,
-  lookFor,
   normalizeLook,
   type CharacterStyle,
   type Look,
@@ -79,18 +76,6 @@ type Bot = {
   bubbleUntil: number;
 };
 
-const BOT_NAMES = ["김대리", "이과장", "박사원", "최팀장", "정인턴", "한수석", "오매니저", "서주임", "문선임", "윤실장"];
-const BOT_LINES = [
-  "3시 회의 곧 시작해요",
-  "커피 한 잔 하실래요?",
-  "이번 분기 목표 달성했어요!",
-  "배포는 내일 아침에 하죠",
-  "점심 메뉴 정하셨어요?",
-  "대표님께서 부르셨어요",
-  "신규 상담 건이 들어왔어요",
-  "주간 보고서 정리 중이에요",
-  "회의실 예약 가능한가요?",
-];
 const PROFILE_KEY = "metatown:profile";
 const MAILBOX_KEY = "metatown:mailbox:v1";
 // 사원증 직책 — 임원실 쪽지함은 같은 직책만 열람할 수 있다.
@@ -121,19 +106,9 @@ function clamp(value: number, min: number, max: number) {
   return Math.max(min, Math.min(max, value));
 }
 
+// NPC는 두지 않는다 — 월드에는 실제 접속자만 존재한다.
 function createBots(): Bot[] {
-  return BOT_NAMES.map((name, index) => ({
-    id: `bot-${index}`,
-    name,
-    look: lookFor(index),
-    x: 8 + Math.random() * (BW - 16),
-    y: 6 + Math.random() * (BH - 12),
-    dx: Math.random() > 0.5 ? 1 : -1,
-    dy: Math.random() > 0.5 ? 1 : -1,
-    turnAt: performance.now() + 800 + Math.random() * 3000,
-    bubble: "",
-    bubbleUntil: 0,
-  }));
+  return [];
 }
 
 export default function World({ server }: { server: ServerInfo }) {
@@ -200,7 +175,7 @@ export default function World({ server }: { server: ServerInfo }) {
   const owner = isOwner(server);
 
   const seatMembers = useMemo<SeatMember[]>(() => {
-    const list: SeatMember[] = BOT_NAMES.map((botName, index) => ({ id: `bot-${index}`, name: botName }));
+    const list: SeatMember[] = [];
     if (kakaoUser) list.unshift({ id: kakaoUser.id, name: kakaoUser.nickname });
     return list;
   }, [kakaoUser]);
@@ -1016,11 +991,6 @@ export default function World({ server }: { server: ServerInfo }) {
           bot.x = clamp(bot.x, FL + 0.25, FR - 0.25);
           bot.y = clamp(bot.y, FT + 0.25, FB - 0.25);
         }
-
-        if (now > bot.bubbleUntil && Math.random() < 0.0016) {
-          bot.bubble = BOT_LINES[Math.floor(Math.random() * BOT_LINES.length)];
-          bot.bubbleUntil = now + 4200;
-        }
       }
 
       // 실시간 접속 — 내 위치를 주기적으로 알리고, 원격 캐릭터 위치를 보간·만료 처리한다.
@@ -1612,20 +1582,6 @@ export default function World({ server }: { server: ServerInfo }) {
     selfBubbleRef.current = { text, until: performance.now() + 4000 };
     // 실제 접속자가 있으면 채팅을 실시간으로 전송한다.
     netRef.current?.sendChat({ name: me.name, color: me.look.top, text });
-
-    // 실시간 접속 중에는 NPC 자동응답을 생략한다.
-    if (netRef.current) return;
-    setTimeout(() => {
-      const bots = botsRef.current ?? [];
-      if (bots.length === 0) return;
-      const bot = bots[Math.floor(Math.random() * bots.length)];
-      const line = BOT_LINES[Math.floor(Math.random() * BOT_LINES.length)];
-      bot.bubble = line;
-      bot.bubbleUntil = performance.now() + 4400;
-      seqRef.current += 1;
-      setChat((prev) => [...prev.slice(-4), { id: `bot-${seqRef.current}`, name: bot.name, color: bot.look.top, text: line }]);
-      bumpRank(`bot-${bot.name}`, bot.name);
-    }, 900 + Math.random() * 1200);
   };
 
   const handlePointer = (event: React.PointerEvent<HTMLDivElement>) => {
