@@ -40,6 +40,8 @@ export function connectWorldNet(options: {
   const channel = supabase.channel(`metatown:${options.serverId}`, {
     config: { broadcast: { self: false } },
   });
+  // 소켓이 붙기 전에는 보내지 않는다. (REST 폴백으로 메시지가 새는 것을 막는다)
+  let connected = false;
 
   channel
     .on("broadcast", { event: "pos" }, (message) => {
@@ -53,17 +55,21 @@ export function connectWorldNet(options: {
       options.onChat(payload);
     })
     .subscribe((status) => {
-      options.onStatus?.(status === "SUBSCRIBED");
+      connected = status === "SUBSCRIBED";
+      options.onStatus?.(connected);
     });
 
   return {
     sendState: (state) => {
+      if (!connected) return;
       void channel.send({ type: "broadcast", event: "pos", payload: { ...state, id: options.userId } });
     },
     sendChat: (message) => {
+      if (!connected) return;
       void channel.send({ type: "broadcast", event: "chat", payload: { ...message, id: options.userId } });
     },
     close: () => {
+      connected = false;
       void supabase?.removeChannel(channel);
     },
   };
