@@ -17,17 +17,9 @@ export type NetPlayerState = {
   status?: NetStatus;
 };
 
-export type NetChatMessage = {
-  id: string;
-  name: string;
-  color: string;
-  text: string;
-};
-
 export type WorldNet = {
   /** 내 캐릭터 상태(위치·층·상태)를 Presence로 갱신한다. */
   update: (state: Omit<NetPlayerState, "id">) => void;
-  sendChat: (message: Omit<NetChatMessage, "id">) => void;
   sendWave: () => void;
   /** 창을 닫을 때 즉시 접속 해제한다. */
   leave: () => void;
@@ -39,7 +31,6 @@ export function connectWorldNet(options: {
   serverId: string;
   userId: string;
   onPlayers: (players: NetPlayerState[]) => void;
-  onChat: (message: NetChatMessage) => void;
   onWave: (id: string) => void;
   onStatus?: (online: boolean) => void;
 }): WorldNet | null {
@@ -62,11 +53,6 @@ export function connectWorldNet(options: {
       }
       options.onPlayers(players);
     })
-    .on("broadcast", { event: "chat" }, (message) => {
-      const payload = message?.payload as NetChatMessage | undefined;
-      if (!payload || payload.id === options.userId) return;
-      options.onChat(payload);
-    })
     .on("broadcast", { event: "wave" }, (message) => {
       const payload = message?.payload as { id?: string } | undefined;
       if (!payload?.id || payload.id === options.userId) return;
@@ -81,10 +67,6 @@ export function connectWorldNet(options: {
     update: (state) => {
       if (!connected) return;
       void channel.track({ ...state, id: options.userId });
-    },
-    sendChat: (message) => {
-      if (!connected) return;
-      void channel.send({ type: "broadcast", event: "chat", payload: { ...message, id: options.userId } });
     },
     sendWave: () => {
       if (!connected) return;

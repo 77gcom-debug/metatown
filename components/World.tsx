@@ -20,11 +20,9 @@ import GameHub from "./games/GameHub";
 import MafiaGame from "./MafiaGame";
 import NicknameLogin from "./NicknameLogin";
 import { consumeKakaoRedirect, loginAsGuest, readKakaoUser, type KakaoUser } from "@/lib/auth";
-import { connectWorldNet, type NetChatMessage, type NetPlayerState, type NetStatus, type WorldNet } from "@/lib/realtime";
+import { connectWorldNet, type NetPlayerState, type NetStatus, type WorldNet } from "@/lib/realtime";
 import {
   cloudAddGuest,
-  cloudBumpChat,
-  cloudChatRank,
   cloudDeskNotes,
   cloudGetNotice,
   cloudListGuestbook,
@@ -58,7 +56,6 @@ import {
 } from "@/lib/look";
 
 type Profile = { name: string; look: Look; position: string };
-type ChatMessage = { id: string; name: string; color: string; text: string };
 type GuestEntry = { id: string; name: string; text: string; at: number; authorId?: string };
 type DeskNote = { text: string; date: string };
 type NoticeContent = { title: string; body: string; updatedAt: number };
@@ -81,7 +78,6 @@ const MAILBOX_KEY = "metatown:mailbox:v1";
 // 사원증 직책 — 임원실 쪽지함은 같은 직책만 열람할 수 있다.
 const POSITIONS = ["사원", "대리", "과장", "차장", "이사", "전무", "대표"];
 const GUESTBOOK_KEY = "metatown:guestbook:v1";
-const CHAT_RANK_KEY = "metatown:chat-rank:v1";
 const DESK_NOTE_KEY = "metatown:desk-notes:v1";
 const NOTICE_KEY = "metatown:notices:v1";
 const DEFAULT_NOTICE: NoticeContent = {
@@ -164,8 +160,6 @@ export default function World({ server }: { server: ServerInfo }) {
   const [draftPosition, setDraftPosition] = useState("사원");
   const [mailboxOpen, setMailboxOpen] = useState<{ room: FloorId; owner: string } | null>(null);
   const [mailboxNotes, setMailboxNotes] = useState<MailNote[]>([]);
-  const [chat, setChat] = useState<ChatMessage[]>([]);
-  const [draft, setDraft] = useState("");
   const [activeGame, setActiveGame] = useState<GameId | null>(null);
   const [mafiaMounted, setMafiaMounted] = useState(false);
   const [mafiaMinimized, setMafiaMinimized] = useState(false);
@@ -194,7 +188,6 @@ export default function World({ server }: { server: ServerInfo }) {
   const [infoOpen, setInfoOpen] = useState(false);
   const [boardOpen, setBoardOpen] = useState(false);
   const [guestbook, setGuestbook] = useState<GuestEntry[]>([]);
-  const [chatRank, setChatRank] = useState<Record<string, number>>({});
   const [deskNotes, setDeskNotes] = useState<Record<string, DeskNote>>({});
   const [deskOpen, setDeskOpen] = useState(false);
   const [notice, setNotice] = useState<NoticeContent>(DEFAULT_NOTICE);
@@ -305,7 +298,6 @@ export default function World({ server }: { server: ServerInfo }) {
   const playerRef = useRef({ x: floor.spawn.x, y: floor.spawn.y });
   const keysRef = useRef<Set<string>>(new Set());
   const pathRef = useRef<{ x: number; y: number }[]>([]);
-  const selfBubbleRef = useRef({ text: "", until: 0 });
   const profileRef = useRef<Profile | null>(null);
   const camRef = useRef({ x: 0, y: 0 });
   const zoomRef = useRef(1);
@@ -318,7 +310,6 @@ export default function World({ server }: { server: ServerInfo }) {
   const seatedRef = useRef<TableSeat | null>(null);
   const seatToastRef = useRef("");
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const seqRef = useRef(0);
   const botsRef = useRef<Bot[] | null>(null);
   if (!botsRef.current) botsRef.current = createBots();
   // 실시간 접속 — 다른 사람 캐릭터(원격)와 채널 연결 상태를 보관한다.
@@ -348,7 +339,6 @@ export default function World({ server }: { server: ServerInfo }) {
       x: p.x,
       y: p.y,
       look: me.look,
-      bubble: selfBubbleRef.current.until > performance.now() ? selfBubbleRef.current.text : "",
       status,
     });
   }, []);
@@ -511,40 +501,14 @@ export default function World({ server }: { server: ServerInfo }) {
       }
     };
 
-    const readLocalRank = (): Record<string, number> => {
-      try {
-        const raw = localStorage.getItem(CHAT_RANK_KEY);
-        if (!raw) return {};
-        const parsed = JSON.parse(raw) as Record<string, number>;
-        return parsed && typeof parsed === "object" ? parsed : {};
-      } catch {
-        return {};
-      }
-    };
-
     void (async () => {
       const remoteGuests = await cloudListGuestbook();
       if (alive) setGuestbook(remoteGuests ?? readLocalGuestbook());
-      const remoteRank = await cloudChatRank();
-      if (alive) setChatRank(remoteRank ?? readLocalRank());
     })();
 
     return () => {
       alive = false;
     };
-  }, []);
-
-  const bumpRank = useCallback((memberId: string, name: string) => {
-    setChatRank((prev) => {
-      const next = { ...prev, [name]: (prev[name] ?? 0) + 1 };
-      try {
-        localStorage.setItem(CHAT_RANK_KEY, JSON.stringify(next));
-      } catch {
-        /* 저장 실패 무시 */
-      }
-      return next;
-    });
-    void cloudBumpChat(memberId, name);
   }, []);
 
   const addGuestEntry = useCallback(
@@ -660,15 +624,13 @@ export default function World({ server }: { server: ServerInfo }) {
     if (kakaoUser) void cloudUpsertMember(kakaoUser);
   }, [kakaoUser]);
 
-  // 게시판을 열 때 최신 방명록·채팅 순위를 다시 불러온다.
+  // 게시판을 열 때 최신 방명록을 다시 불러온다.
   useEffect(() => {
     if (!boardOpen) return;
     let alive = true;
     void (async () => {
       const guests = await cloudListGuestbook();
       if (alive && guests) setGuestbook(guests);
-      const rank = await cloudChatRank();
-      if (alive && rank) setChatRank(rank);
     })();
     return () => {
       alive = false;
@@ -799,18 +761,6 @@ export default function World({ server }: { server: ServerInfo }) {
           });
         }
         setNetCount((count) => (count === map.size ? count : map.size));
-      },
-      onChat: (message: NetChatMessage) => {
-        seqRef.current += 1;
-        setChat((prev) => [
-          ...prev.slice(-5),
-          { id: `net-${seqRef.current}`, name: message.name, color: message.color, text: message.text },
-        ]);
-        const remote = remoteRef.current.get(message.id);
-        if (remote) {
-          remote.state.bubble = message.text;
-          remote.bubbleUntil = performance.now() + 4200;
-        }
       },
       onWave: (id) => {
         const remote = remoteRef.current.get(id);
@@ -1118,14 +1068,12 @@ export default function World({ server }: { server: ServerInfo }) {
         const meNow = profileRef.current;
         if (meNow && now - lastNetTrackRef.current > 700) {
           lastNetTrackRef.current = now;
-          const bubble = selfBubbleRef.current.until > now ? selfBubbleRef.current.text : "";
           net.update({
             name: meNow.name,
             floorId: floor.id,
             x: player.x,
             y: player.y,
             look: meNow.look,
-            bubble,
             status: awayRef.current?.status ?? "",
           });
         }
@@ -1526,8 +1474,8 @@ export default function World({ server }: { server: ServerInfo }) {
         look: me?.look ?? DEFAULT_LOOK,
         name: me?.name ?? "사원",
         self: true,
-        bubble: selfBubbleRef.current.text,
-        bubbleUntil: selfBubbleRef.current.until,
+        bubble: "",
+        bubbleUntil: 0,
         status: awayRef.current?.status ?? "",
         waving: now < waveUntilRef.current,
       });
@@ -1733,20 +1681,6 @@ export default function World({ server }: { server: ServerInfo }) {
     showToast(`${serverName}에 입장했습니다`);
   };
 
-  const sendChat = () => {
-    const text = draft.trim().slice(0, 80);
-    if (!text) return;
-    const me = profileRef.current ?? { name: "사원", look: DEFAULT_LOOK };
-    seqRef.current += 1;
-    const id = `me-${seqRef.current}`;
-    setChat((prev) => [...prev.slice(-4), { id, name: me.name, color: me.look.top, text }]);
-    bumpRank(kakaoUser?.id ?? "guest", me.name);
-    setDraft("");
-    selfBubbleRef.current = { text, until: performance.now() + 4000 };
-    // 실제 접속자가 있으면 채팅을 실시간으로 전송한다.
-    netRef.current?.sendChat({ name: me.name, color: me.look.top, text });
-  };
-
   const handlePointer = (event: React.PointerEvent<HTMLDivElement>) => {
     const el = event.currentTarget;
     const rect = el.getBoundingClientRect();
@@ -1921,32 +1855,7 @@ export default function World({ server }: { server: ServerInfo }) {
 
       {toast && <div className="mt-toast">{toast}</div>}
 
-      <div className="mt-chatlog">
-        {chat.map((message) => (
-          <div key={message.id} className="mt-msg">
-            <b style={{ color: message.color }}>{message.name}</b>
-            {message.text}
-          </div>
-        ))}
-      </div>
-
       <div className="mt-hint">{hint}</div>
-
-      <div className="mt-chatbar">
-        <input
-          value={draft}
-          onChange={(event) => setDraft(event.target.value)}
-          onKeyDown={(event) => {
-            if (event.key === "Enter") {
-              event.preventDefault();
-              sendChat();
-            }
-          }}
-          placeholder="동료들과 대화해 보세요 (Enter 전송)"
-          maxLength={80}
-        />
-        <button onClick={sendChat}>전송</button>
-      </div>
 
       <div
         className="mt-joystick"
@@ -2090,7 +1999,6 @@ export default function World({ server }: { server: ServerInfo }) {
       {boardOpen && (
         <BoardPanel
           guestbook={guestbook}
-          rank={chatRank}
           selfName={profile?.name ?? "사원"}
           onAdd={addGuestEntry}
           onClose={() => setBoardOpen(false)}
@@ -2815,18 +2723,15 @@ function NoticePanel({
 
 function BoardPanel({
   guestbook,
-  rank,
   selfName,
   onAdd,
   onClose,
 }: {
   guestbook: GuestEntry[];
-  rank: Record<string, number>;
   selfName: string;
   onAdd: (text: string) => void;
   onClose: () => void;
 }) {
-  const [tab, setTab] = useState<"guest" | "honor" | "rank">("guest");
   const [text, setText] = useState("");
 
   useEffect(() => {
@@ -2836,12 +2741,6 @@ function BoardPanel({
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
-
-  const ranked = Object.entries(rank).sort((a, b) => b[1] - a[1]);
-  const top = ranked[0];
-  const best = top?.[0] ?? selfName;
-  const bestScore = top?.[1] ?? 0;
-  const maxScore = top?.[1] ?? 1;
 
   const submit = () => {
     onAdd(text);
@@ -2854,27 +2753,14 @@ function BoardPanel({
         <div className="mt-modal-head">
           <div>
             <h2 id="mt-board-title">📋 안내 게시판</h2>
-            <p>대표실 앞 · 방명록과 이달의 우수사원, 채팅 순위를 확인하세요.</p>
+            <p>대표실 앞 · 방명록을 남겨보세요.</p>
           </div>
           <button className="mt-close" onClick={onClose} aria-label="닫기">
             ×
           </button>
         </div>
 
-        <div className="mt-board-tabs" role="tablist">
-          <button className="mt-board-tab" data-active={tab === "guest"} onClick={() => setTab("guest")}>
-            방명록
-          </button>
-          <button className="mt-board-tab" data-active={tab === "honor"} onClick={() => setTab("honor")}>
-            이달의 우수사원
-          </button>
-          <button className="mt-board-tab" data-active={tab === "rank"} onClick={() => setTab("rank")}>
-            채팅 순위
-          </button>
-        </div>
-
-        {tab === "guest" && (
-          <div>
+        <div>
             <div className="mt-board-form">
               <input
                 value={text}
@@ -2908,52 +2794,6 @@ function BoardPanel({
               )}
             </div>
           </div>
-        )}
-
-        {tab === "honor" && (
-          <div>
-            <div className="mt-honor">
-              <span className="mt-honor-crown">🏆</span>
-              <b>{best}</b>
-              <span>이달의 우수사원</span>
-              <em>채팅 {bestScore}회</em>
-            </div>
-            {ranked.length > 1 && (
-              <div className="mt-board-list">
-                {ranked.slice(1, 4).map(([name, score], index) => (
-                  <div key={name} className="mt-rank-row">
-                    <span className="mt-rank-no">{index + 2}</span>
-                    <span className="mt-rank-name">{name}</span>
-                    <b>{score}회</b>
-                  </div>
-                ))}
-              </div>
-            )}
-            <p className="mt-board-note">우수사원은 이 기기의 채팅 활동량을 기준으로 자동 선정됩니다.</p>
-          </div>
-        )}
-
-        {tab === "rank" && (
-          <div>
-            {ranked.length === 0 ? (
-              <p className="mt-board-empty">아직 채팅 기록이 없습니다. 대화를 시작해 보세요.</p>
-            ) : (
-              <div className="mt-board-list">
-                {ranked.slice(0, 8).map(([name, score], index) => (
-                  <div key={name} className="mt-rank-row">
-                    <span className="mt-rank-no">{index === 0 ? "🥇" : index === 1 ? "🥈" : index === 2 ? "🥉" : index + 1}</span>
-                    <span className="mt-rank-name">{name}</span>
-                    <span className="mt-rank-bar">
-                      <i style={{ width: `${Math.max(6, (score / maxScore) * 100)}%` }} />
-                    </span>
-                    <b>{score}회</b>
-                  </div>
-                ))}
-              </div>
-            )}
-            <p className="mt-board-note">채팅 1회당 1점으로 집계되며 이 기기에 저장됩니다.</p>
-          </div>
-        )}
       </div>
     </div>
   );
