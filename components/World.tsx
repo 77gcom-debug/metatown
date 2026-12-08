@@ -13,12 +13,13 @@ import {
   type FloorId,
   type Trigger,
 } from "@/lib/building";
-import { drawFloorScene } from "@/lib/floorDraw";
+import { drawFloorScene, drawConferenceChairs } from "@/lib/floorDraw";
 import { getTheme, type Theme } from "@/lib/themes";
 import { GAMES, readBest, type GameId } from "@/lib/games";
 import { isOwner, updateServer, type ServerInfo } from "@/lib/servers";
 import ThemePicker from "./ThemePicker";
 import GameHub from "./games/GameHub";
+import MafiaGame from "./MafiaGame";
 import KakaoLogin from "./KakaoLogin";
 import { consumeKakaoRedirect, readKakaoUser, type KakaoUser } from "@/lib/auth";
 import {
@@ -33,7 +34,12 @@ import {
   cloudUpsertMember,
 } from "@/lib/cloud";
 import { assignSeats, seatLabel, todayKey, type SeatMember } from "@/lib/seats";
-import { tableSeats, type SeatSpot } from "@/lib/seating";
+import { tableSeats, conferenceSeats, type SeatSpot } from "@/lib/seating";
+
+// 앉을 수 있는 좌석 — 테이블 중심과 직책(회의실)을 함께 담는다.
+type TableSeat = SeatSpot & { tableX: number; tableY: number; title?: string };
+// 회의실 직책 — 왼쪽 끝, 오른쪽 끝, 상단 가운데 순서
+const MEETING_TITLES = ["전무", "대표", "이사"];
 
 import {
   BOTTOM_COLORS,
@@ -53,11 +59,12 @@ import {
   type Look,
 } from "@/lib/look";
 
-type Profile = { name: string; look: Look };
+type Profile = { name: string; look: Look; position: string };
 type ChatMessage = { id: string; name: string; color: string; text: string };
 type GuestEntry = { id: string; name: string; text: string; at: number; authorId?: string };
 type DeskNote = { text: string; date: string };
 type NoticeContent = { title: string; body: string; updatedAt: number };
+type MailNote = { id: string; from: string; text: string; at: number };
 type Bot = {
   id: string;
   name: string;
@@ -84,6 +91,9 @@ const BOT_LINES = [
   "회의실 예약 가능한가요?",
 ];
 const PROFILE_KEY = "metatown:profile";
+const MAILBOX_KEY = "metatown:mailbox:v1";
+// 사원증 직책 — 임원실 쪽지함은 같은 직책만 열람할 수 있다.
+const POSITIONS = ["사원", "대리", "과장", "차장", "이사", "전무", "대표"];
 const GUESTBOOK_KEY = "metatown:guestbook:v1";
 const CHAT_RANK_KEY = "metatown:chat-rank:v1";
 const DESK_NOTE_KEY = "metatown:desk-notes:v1";
@@ -141,9 +151,23 @@ export default function World({ server }: { server: ServerInfo }) {
   const [setupOpen, setSetupOpen] = useState(false);
   const [draftName, setDraftName] = useState("");
   const [draftLook, setDraftLook] = useState<Look>(DEFAULT_LOOK);
+  const [draftPosition, setDraftPosition] = useState("사원");
+  const [mailboxOpen, setMailboxOpen] = useState<{ room: FloorId; owner: string } | null>(null);
+  const [mailboxNotes, setMailboxNotes] = useState<MailNote[]>([]);
   const [chat, setChat] = useState<ChatMessage[]>([]);
   const [draft, setDraft] = useState("");
   const [activeGame, setActiveGame] = useState<GameId | null>(null);
+  const [mafiaMounted, setMafiaMounted] = useState(false);
+  const [mafiaMinimized, setMafiaMinimized] = useState(false);
+  const [mafiaRunning, setMafiaRunning] = useState(false);
+  const mafiaRunningRef = useRef(false);
+  const mafiaIdsRef = useRef<Set<string>>(new Set());
+  // 옥상 풋살공 — 유저가 닿으면 공이 굴러가고, 둘이 동시에 경합하면 둘 다 기절한다.
+  const ballRef = useRef({ x: 11.5, y: 10, vx: 0, vy: 0 });
+  const ballLastTouchRef = useRef<{ id: string; at: number } | null>(null);
+  const ballCooldownRef = useRef<Map<string, number>>(new Map());
+  const botStunRef = useRef<Map<string, number>>(new Map());
+  const selfStunRef = useRef(0);
   const [elevatorOpen, setElevatorOpen] = useState(false);
   const [infoOpen, setInfoOpen] = useState(false);
   const [boardOpen, setBoardOpen] = useState(false);
@@ -173,10 +197,20 @@ export default function World({ server }: { server: ServerInfo }) {
     [floor, activeDesks]
   );
 
-  // 테이블 4인석 중 실제로 걸어가 앉을 수 있는 자리만 추린다.
+  // 회의실 긴 테이블 — 의자 수는 유저 수+5(seatCount)로 동적 배치한다.
+  const meetingTable = useMemo(
+    () => floor.furniture.find((f) => f.type === "conferenceTable") ?? null,
+    [floor]
+  );
+  const meetingSeats = useMemo(
+    () => (meetingTable ? conferenceSeats(meetingTable.rect, seatCount, MEETING_TITLES) : []),
+    [meetingTable, seatCount]
+  );
+
+  // 테이블 4인석 + 회의실 좌석 중 실제로 걸어가 앉을 수 있는 자리만 추린다.
   const seatSpots = useMemo(() => {
     const withDesks = world.desks.length > 0;
-    const list: (SeatSpot & { tableX: number; tableY: number })[] = [];
+    const list: TableSeat[] = [];
     for (const item of floor.furniture) {
       if (item.type !== "table") continue;
       const tableX = item.rect.x + item.rect.w / 2;
@@ -186,12 +220,20 @@ export default function World({ server }: { server: ServerInfo }) {
         list.push({ ...spot, tableX, tableY });
       }
     }
+    if (meetingTable) {
+      const tableX = meetingTable.rect.x + meetingTable.rect.w / 2;
+      const tableY = meetingTable.rect.y + meetingTable.rect.h / 2;
+      for (const spot of meetingSeats) {
+        if (!walkable(world, spot.x, spot.y, withDesks)) continue;
+        list.push({ ...spot, tableX, tableY });
+      }
+    }
     return list;
-  }, [floor, world]);
+  }, [floor, world, meetingTable, meetingSeats]);
 
   const seatNear = useCallback(
     (x: number, y: number) => {
-      let best: (SeatSpot & { tableX: number; tableY: number }) | null = null;
+      let best: TableSeat | null = null;
       let bestDist = 1.2;
       for (const spot of seatSpots) {
         const dist = Math.hypot(spot.x - x, spot.y - y);
@@ -250,12 +292,21 @@ export default function World({ server }: { server: ServerInfo }) {
   const lastHintRef = useRef("");
   const nearTriggerRef = useRef(-1);
   const floorLockRef = useRef(0);
-  const seatedRef = useRef<(SeatSpot & { tableX: number; tableY: number }) | null>(null);
+  const seatedRef = useRef<TableSeat | null>(null);
   const seatToastRef = useRef("");
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const seqRef = useRef(0);
   const botsRef = useRef<Bot[] | null>(null);
   if (!botsRef.current) botsRef.current = createBots();
+
+  // 마피아 참가 후보 = 나 + 원래 맵의 실제 봇 캐릭터들 (참가 시 같은 맵 캐릭터에 표시/정지 적용)
+  const mafiaRoster = useMemo(
+    () => [
+      { id: "self", name: profile?.name ?? "사원" },
+      ...(botsRef.current ?? []).map((bot) => ({ id: bot.id, name: bot.name })),
+    ],
+    [profile]
+  );
 
   const showToast = useCallback((message: string) => {
     setToast(message);
@@ -264,13 +315,13 @@ export default function World({ server }: { server: ServerInfo }) {
   }, []);
 
   const sitDown = useCallback(
-    (spot: SeatSpot & { tableX: number; tableY: number }) => {
+    (spot: TableSeat) => {
       playerRef.current = { x: spot.x, y: spot.y };
       pathRef.current = [];
       joystickRef.current = { x: 0, y: 0 };
       keysRef.current.clear();
       seatedRef.current = spot;
-      showToast("테이블에 앉았습니다 · E 키로 일어나기");
+      showToast(spot.title ? `${spot.title} 자리에 앉았습니다 · E 키로 일어나기` : "테이블에 앉았습니다 · E 키로 일어나기");
     },
     [showToast]
   );
@@ -333,12 +384,25 @@ export default function World({ server }: { server: ServerInfo }) {
       else if (trigger.type === "info") setInfoOpen(true);
       else if (trigger.type === "board") setBoardOpen(true);
       else if (trigger.type === "notice") setNoticeOpen(true);
+      else if (trigger.type === "mailbox") {
+        let notes: MailNote[] = [];
+        try {
+          const raw = localStorage.getItem(`${MAILBOX_KEY}:${trigger.room}`);
+          const parsed = raw ? (JSON.parse(raw) as MailNote[]) : [];
+          if (Array.isArray(parsed)) notes = parsed.filter((note) => note && typeof note.text === "string");
+        } catch {
+          /* 저장된 쪽지가 없으면 빈 쪽지함 */
+        }
+        setMailboxNotes(notes);
+        setMailboxOpen({ room: trigger.room, owner: trigger.owner });
+      }
       else enterFloor(trigger.target, "enter", trigger.at);
     },
     [enterFloor, floorId, showToast]
   );
 
   const hintForTrigger = (trigger: Trigger) => {
+    if (trigger.type === "mailbox") return `📮 ${trigger.owner} 쪽지함 — E 키로 열기`;
     if (trigger.type === "game") {
       const spot = gameSpot(trigger.game);
       return `${spot.emoji} ${spot.name} — E 키로 준비창`;
@@ -493,8 +557,10 @@ export default function World({ server }: { server: ServerInfo }) {
   }, [profile]);
 
   useEffect(() => {
+    const mafiaLock = (mafiaMounted && !mafiaMinimized) || mafiaRunning;
     dialogOpenRef.current =
       Boolean(activeGame) ||
+      mafiaLock ||
       setupOpen ||
       settingsOpen ||
       gameOpen ||
@@ -502,8 +568,9 @@ export default function World({ server }: { server: ServerInfo }) {
       infoOpen ||
       boardOpen ||
       deskOpen ||
-      noticeOpen;
-  }, [activeGame, setupOpen, settingsOpen, gameOpen, elevatorOpen, infoOpen, boardOpen, deskOpen, noticeOpen]);
+      noticeOpen ||
+      Boolean(mailboxOpen);
+  }, [activeGame, mafiaMounted, mafiaMinimized, mafiaRunning, setupOpen, settingsOpen, gameOpen, elevatorOpen, infoOpen, boardOpen, deskOpen, noticeOpen, mailboxOpen]);
 
   useEffect(() => {
     const { user } = consumeKakaoRedirect();
@@ -577,17 +644,52 @@ export default function World({ server }: { server: ServerInfo }) {
     [server.id, showToast]
   );
 
+  // 임원실 쪽지함 — 누구나 넣을 수 있고, 열람은 해당 직책만 가능하다.
+  const addMailboxNote = (text: string) => {
+    if (!mailboxOpen) return;
+    const trimmed = text.trim().slice(0, 200);
+    if (!trimmed) return;
+    const note: MailNote = {
+      id: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+      from: profileRef.current?.name ?? "사원",
+      text: trimmed,
+      at: Date.now(),
+    };
+    const next = [...mailboxNotes, note].slice(-50);
+    setMailboxNotes(next);
+    try {
+      localStorage.setItem(`${MAILBOX_KEY}:${mailboxOpen.room}`, JSON.stringify(next));
+    } catch {
+      /* 저장 실패 무시 */
+    }
+    showToast(`${mailboxOpen.owner} 쪽지함에 쪽지를 넣었습니다`);
+  };
+
+  const deleteMailboxNote = (id: string) => {
+    if (!mailboxOpen) return;
+    if ((profileRef.current?.position ?? "사원") !== mailboxOpen.owner) return;
+    const next = mailboxNotes.filter((note) => note.id !== id);
+    setMailboxNotes(next);
+    try {
+      localStorage.setItem(`${MAILBOX_KEY}:${mailboxOpen.room}`, JSON.stringify(next));
+    } catch {
+      /* 저장 실패 무시 */
+    }
+  };
+
   useEffect(() => {
     const kakao = readKakaoUser();
     try {
       const raw = localStorage.getItem(PROFILE_KEY);
       if (raw) {
-        const parsed = JSON.parse(raw) as { name?: string; look?: unknown; color?: string };
+        const parsed = JSON.parse(raw) as { name?: string; look?: unknown; color?: string; position?: string };
         if (parsed?.name) {
           const look = normalizeLook(parsed.look ?? parsed);
-          setProfile({ name: parsed.name, look });
+          const position = POSITIONS.includes(parsed.position ?? "") ? (parsed.position as string) : "사원";
+          setProfile({ name: parsed.name, look, position });
           setDraftName(parsed.name);
           setDraftLook(look);
+          setDraftPosition(position);
           return;
         }
       }
@@ -652,6 +754,12 @@ export default function World({ server }: { server: ServerInfo }) {
       bot.bubble = "";
       bot.bubbleUntil = 0;
     }
+    // 옥상에 오면 풋살공을 코트 중앙에 소환하고 상태를 초기화한다.
+    ballRef.current = { x: 11.5, y: 10, vx: 0, vy: 0 };
+    ballLastTouchRef.current = null;
+    ballCooldownRef.current.clear();
+    botStunRef.current.clear();
+    selfStunRef.current = 0;
   }, [floor, world]);
 
   useEffect(() => {
@@ -694,7 +802,12 @@ export default function World({ server }: { server: ServerInfo }) {
       let mx = 0;
       let my = 0;
 
-      if (!dialogOpenRef.current) {
+      const now = performance.now();
+      // 풋살 경합으로 기절한 동안에는 움직이지 못한다.
+      const selfStunned = now < selfStunRef.current;
+      if (selfStunned) pathRef.current = [];
+
+      if (!dialogOpenRef.current && !selfStunned) {
         if (held("a") || held("arrowleft")) mx -= 1;
         if (held("d") || held("arrowright")) mx += 1;
         if (held("w") || held("arrowup")) my -= 1;
@@ -731,15 +844,33 @@ export default function World({ server }: { server: ServerInfo }) {
         }
       }
 
-      const now = performance.now();
       const bots = botsRef.current ?? [];
 
       for (const bot of bots) {
+        // 마피아 게임 중인 참가자는 원래 맵에서 이동하지 않는다.
+        if (mafiaRunningRef.current && mafiaIdsRef.current.has(bot.id)) continue;
+        // 풋살 경합으로 기절한 봇은 잠시 멈춘다.
+        if ((botStunRef.current.get(bot.id) ?? 0) > now) continue;
+        // 층마다 월드 크기가 다르므로(3F는 축소) 봇이 바닥 밖으로 튀지 않게 범위를 보정한다.
+        if (bot.x < 1 || bot.y < 1 || bot.x > world.w - 1 || bot.y > world.h - 1) {
+          bot.x = clamp(bot.x, 1, world.w - 1);
+          bot.y = clamp(bot.y, 1, world.h - 1);
+        }
         if (now > bot.turnAt) {
-          const angle = Math.random() * Math.PI * 2;
-          bot.dx = Math.cos(angle);
-          bot.dy = Math.sin(angle);
-          bot.turnAt = now + 1400 + Math.random() * 2600;
+          const ball = ballRef.current;
+          const distToBall = floor.id === "roof" ? Math.hypot(bot.x - ball.x, bot.y - ball.y) : Infinity;
+          if (distToBall < 6) {
+            // 옥상에서는 봇들도 공을 향해 달려들어 유저와 경합한다.
+            const angle = Math.atan2(ball.y - bot.y, ball.x - bot.x);
+            bot.dx = Math.cos(angle);
+            bot.dy = Math.sin(angle);
+            bot.turnAt = now + 600 + Math.random() * 800;
+          } else {
+            const angle = Math.random() * Math.PI * 2;
+            bot.dx = Math.cos(angle);
+            bot.dy = Math.sin(angle);
+            bot.turnAt = now + 1400 + Math.random() * 2600;
+          }
         }
         const nextX = bot.x + bot.dx * BOT_SPEED * dt;
         const nextY = bot.y + bot.dy * BOT_SPEED * dt;
@@ -751,6 +882,73 @@ export default function World({ server }: { server: ServerInfo }) {
         if (now > bot.bubbleUntil && Math.random() < 0.0016) {
           bot.bubble = BOT_LINES[Math.floor(Math.random() * BOT_LINES.length)];
           bot.bubbleUntil = now + 4200;
+        }
+      }
+
+      // 옥상 풋살공 — 닿으면 굴러가고, 0.4초 안에 둘이 경합하면 둘 다 기절한다.
+      if (floor.id === "roof") {
+        const ball = ballRef.current;
+        ball.x += ball.vx * dt;
+        ball.y += ball.vy * dt;
+        const damping = Math.exp(-2.6 * dt);
+        ball.vx *= damping;
+        ball.vy *= damping;
+
+        if (!walkable(world, ball.x, ball.y, hasDesks)) {
+          ball.x -= ball.vx * dt;
+          ball.y -= ball.vy * dt;
+          if (!walkable(world, ball.x + ball.vx * dt, ball.y, hasDesks)) ball.vx = -ball.vx * 0.55;
+          if (!walkable(world, ball.x, ball.y + ball.vy * dt, hasDesks)) ball.vy = -ball.vy * 0.55;
+        }
+
+        const stun = (id: string) => {
+          const until = now + 1500;
+          if (id === "self") {
+            selfStunRef.current = until;
+            pathRef.current = [];
+          } else {
+            botStunRef.current.set(id, until);
+          }
+        };
+
+        const touchers: { id: string; x: number; y: number }[] = [];
+        if (!selfStunned && Math.hypot(player.x - ball.x, player.y - ball.y) < 0.62) {
+          touchers.push({ id: "self", x: player.x, y: player.y });
+        }
+        for (const bot of bots) {
+          if ((botStunRef.current.get(bot.id) ?? 0) > now) continue;
+          if (Math.hypot(bot.x - ball.x, bot.y - ball.y) < 0.62) {
+            touchers.push({ id: bot.id, x: bot.x, y: bot.y });
+          }
+        }
+
+        if (touchers.length > 0) {
+          const first = touchers[0];
+          const last = ballLastTouchRef.current;
+          if (last && last.id !== first.id && now - last.at < 420) {
+            stun(last.id);
+            stun(first.id);
+            ball.vx = 0;
+            ball.vy = 0;
+            ballLastTouchRef.current = null;
+            showToast("⚽ 몸싸움! 둘 다 잠시 기절했습니다");
+          } else if (now > (ballCooldownRef.current.get(first.id) ?? 0)) {
+            let dx = ball.x - first.x;
+            let dy = ball.y - first.y;
+            const len = Math.hypot(dx, dy);
+            if (len < 0.05) {
+              const angle = Math.random() * Math.PI * 2;
+              dx = Math.cos(angle);
+              dy = Math.sin(angle);
+            } else {
+              dx /= len;
+              dy /= len;
+            }
+            ball.vx = dx * 8.5;
+            ball.vy = dy * 8.5;
+            ballCooldownRef.current.set(first.id, now + 450);
+            ballLastTouchRef.current = { id: first.id, at: now };
+          }
         }
       }
 
@@ -770,7 +968,10 @@ export default function World({ server }: { server: ServerInfo }) {
             ? "🪑 내 자리 — E 키로 한줄 남기기"
             : seatNear(player.x, player.y)
               ? "🍽️ 의자 — E 키로 앉기"
-              : `${floor.label} ${floor.name} · WASD / 방향키로 이동 · 입구에 닿으면 열립니다`;
+              : floor.id === "roof" &&
+                  Math.hypot(player.x - ballRef.current.x, player.y - ballRef.current.y) < 1.1
+                ? "⚽ 풋살공 — 닿으면 공이 움직입니다"
+                : `${floor.label} ${floor.name} · WASD / 방향키로 이동 · 입구에 닿으면 열립니다`;
       if (nextHint !== lastHintRef.current) {
         lastHintRef.current = nextHint;
         setHint(nextHint);
@@ -800,6 +1001,10 @@ export default function World({ server }: { server: ServerInfo }) {
       context.translate(-cam.x, -cam.y);
 
       drawFloorScene(context, floor, theme);
+      if (meetingTable) {
+        // 회의실: 유저 수+5 의자와 직책(이사·대표·전무) 명패
+        drawConferenceChairs(context, meetingTable.rect, seatCount, MEETING_TITLES);
+      }
       for (const desk of activeDesks) {
         drawDesk(context, desk.x * TILE + TILE / 2, desk.y * TILE + TILE / 2, desk.variant);
       }
@@ -811,8 +1016,37 @@ export default function World({ server }: { server: ServerInfo }) {
         });
       }
 
-      type Entity = { x: number; y: number; look: Look; name: string; self: boolean; bubble: string; bubbleUntil: number };
+      // 옥상 풋살공
+      if (floor.id === "roof") {
+        const ball = ballRef.current;
+        const bx = ball.x * TILE + TILE / 2;
+        const by = ball.y * TILE + TILE / 2;
+        context.fillStyle = "rgba(15, 23, 42, 0.2)";
+        context.beginPath();
+        context.ellipse(bx, by + 9, 9, 4, 0, 0, Math.PI * 2);
+        context.fill();
+        context.fillStyle = "#ffffff";
+        context.strokeStyle = "#334155";
+        context.lineWidth = 1.5;
+        context.beginPath();
+        context.arc(bx, by, 9, 0, Math.PI * 2);
+        context.fill();
+        context.stroke();
+        context.fillStyle = "#0f172a";
+        context.beginPath();
+        context.arc(bx, by, 3, 0, Math.PI * 2);
+        context.fill();
+        for (let i = 0; i < 5; i += 1) {
+          const angle = (i / 5) * Math.PI * 2 - Math.PI / 2;
+          context.beginPath();
+          context.arc(bx + Math.cos(angle) * 6, by + Math.sin(angle) * 6, 1.8, 0, Math.PI * 2);
+          context.fill();
+        }
+      }
+
+      type Entity = { id: string; x: number; y: number; look: Look; name: string; self: boolean; bubble: string; bubbleUntil: number };
       const entities: Entity[] = bots.map((bot) => ({
+        id: bot.id,
         x: bot.x,
         y: bot.y,
         look: bot.look,
@@ -823,6 +1057,7 @@ export default function World({ server }: { server: ServerInfo }) {
       }));
       const me = profileRef.current;
       entities.push({
+        id: "self",
         x: player.x,
         y: player.y,
         look: me?.look ?? DEFAULT_LOOK,
@@ -874,6 +1109,41 @@ export default function World({ server }: { server: ServerInfo }) {
         context.textBaseline = "middle";
         context.fillText(label, anchorX, anchorY - 35);
 
+        // 마피아 게임 중인 참가자 머리 위에 '마피아 게임중' 표시
+        if (mafiaRunningRef.current && mafiaIdsRef.current.has(entity.id)) {
+          const tag = "🕵️ 마피아 게임중";
+          context.font = "800 11px system-ui, sans-serif";
+          const tagWidth = context.measureText(tag).width;
+          const tagY = anchorY - 66;
+          context.fillStyle = "#7c3aed";
+          context.beginPath();
+          context.roundRect(anchorX - tagWidth / 2 - 8, tagY, tagWidth + 16, 18, 9);
+          context.fill();
+          context.fillStyle = "#ffffff";
+          context.textAlign = "center";
+          context.textBaseline = "middle";
+          context.fillText(tag, anchorX, tagY + 9);
+        }
+
+        // 풋살 경합으로 기절한 캐릭터 표시
+        const stunnedNow = entity.self
+          ? now < selfStunRef.current
+          : (botStunRef.current.get(entity.id) ?? 0) > now;
+        if (stunnedNow) {
+          const stunTag = "💫 기절";
+          context.font = "800 11px system-ui, sans-serif";
+          const stunWidth = context.measureText(stunTag).width;
+          const stunY = anchorY - 66;
+          context.fillStyle = "#f59e0b";
+          context.beginPath();
+          context.roundRect(anchorX - stunWidth / 2 - 8, stunY, stunWidth + 16, 18, 9);
+          context.fill();
+          context.fillStyle = "#1f2937";
+          context.textAlign = "center";
+          context.textBaseline = "middle";
+          context.fillText(stunTag, anchorX, stunY + 9);
+        }
+
         if (entity.bubble && now < entity.bubbleUntil) {
           context.font = "700 11px system-ui, sans-serif";
           const textWidth = outMeasure(context, entity.bubble);
@@ -914,11 +1184,11 @@ export default function World({ server }: { server: ServerInfo }) {
       cancelAnimationFrame(raf);
       observer.disconnect();
     };
-  }, [authReady, kakaoUser, floor, handleTrigger, theme, selfDeskNear, seatOwners, deskNotes, world, activeDesks, seatNear, standUp]);
+  }, [authReady, kakaoUser, floor, handleTrigger, theme, selfDeskNear, seatOwners, deskNotes, world, activeDesks, seatNear, standUp, meetingTable, seatCount]);
 
   const enterTown = () => {
     const name = draftName.trim().slice(0, 10) || "사원";
-    const next: Profile = { name, look: draftLook };
+    const next: Profile = { name, look: draftLook, position: draftPosition };
     setProfile(next);
     profileRef.current = next;
     try {
@@ -1110,6 +1380,15 @@ export default function World({ server }: { server: ServerInfo }) {
         >
           미니게임
         </button>
+        <button
+          className="mt-btn"
+          onClick={() => {
+            setMafiaMounted(true);
+            setMafiaMinimized(false);
+          }}
+        >
+          마피아
+        </button>
         <button className="mt-btn" onClick={() => setSetupOpen(true)}>
           사원증
         </button>
@@ -1175,6 +1454,31 @@ export default function World({ server }: { server: ServerInfo }) {
             setGameOpen(true);
           }}
         />
+      )}
+
+      {mafiaMounted && (
+        <MafiaGame
+          roster={mafiaRoster}
+          minimized={mafiaMinimized}
+          onMinimize={() => setMafiaMinimized(true)}
+          onExit={() => {
+            setMafiaMounted(false);
+            setMafiaMinimized(false);
+            mafiaRunningRef.current = false;
+            mafiaIdsRef.current = new Set();
+            setMafiaRunning(false);
+          }}
+          onStatus={(running, ids) => {
+            mafiaRunningRef.current = running;
+            mafiaIdsRef.current = new Set(ids);
+            setMafiaRunning(running);
+          }}
+        />
+      )}
+      {mafiaMounted && mafiaMinimized && (
+        <button className="mf-restore" onClick={() => setMafiaMinimized(false)}>
+          🕵️ 마피아 게임으로 복귀
+        </button>
       )}
 
       {elevatorOpen && (
@@ -1302,6 +1606,22 @@ export default function World({ server }: { server: ServerInfo }) {
               placeholder="사원"
               maxLength={10}
             />
+            <label className="mt-label" htmlFor="mt-position">
+              직책
+            </label>
+            <select
+              id="mt-position"
+              className="mt-field"
+              value={draftPosition}
+              onChange={(event) => setDraftPosition(event.target.value)}
+            >
+              {POSITIONS.map((position) => (
+                <option key={position} value={position}>
+                  {position}
+                </option>
+              ))}
+            </select>
+            <p className="mt-hint">임원실 쪽지함은 같은 직책(이사·전무·대표)일 때만 열람할 수 있습니다.</p>
             <span className="mt-label">외형</span>
             <div className="mt-preview">
               <CharacterPreview look={draftLook} />
@@ -1369,8 +1689,111 @@ export default function World({ server }: { server: ServerInfo }) {
           </div>
         </div>
       )}
+
+      {mailboxOpen && (
+        <MailboxPanel
+          owner={mailboxOpen.owner}
+          position={profile?.position ?? "사원"}
+          notes={mailboxNotes}
+          onAdd={addMailboxNote}
+          onDelete={deleteMailboxNote}
+          onClose={() => setMailboxOpen(null)}
+        />
+      )}
     </div>
   );
+}
+
+/** 임원실 쪽지함 — 해당 직책만 목록을 열람하고, 누구나 쪽지를 넣을 수 있다. */
+function MailboxPanel({
+  owner,
+  position,
+  notes,
+  onAdd,
+  onDelete,
+  onClose,
+}: {
+  owner: string;
+  position: string;
+  notes: MailNote[];
+  onAdd: (text: string) => void;
+  onDelete: (id: string) => void;
+  onClose: () => void;
+}) {
+  const [text, setText] = useState("");
+  const isOwner = position === owner;
+
+  return (
+    <div className="mt-backdrop" onClick={(event) => event.target === event.currentTarget && onClose()}>
+      <div className="mt-modal" role="dialog" aria-modal="true" aria-labelledby="mt-mailbox-title">
+        <div className="mt-modal-head">
+          <div>
+            <h2 id="mt-mailbox-title">📮 {owner} 쪽지함</h2>
+            <p>
+              {isOwner
+                ? `나에게 도착한 쪽지 ${notes.length}장`
+                : `이 쪽지함은 ${owner} 전용입니다. 남긴 쪽지는 ${owner}만 볼 수 있습니다.`}
+            </p>
+          </div>
+          <button className="mt-close" onClick={onClose} aria-label="닫기">
+            ×
+          </button>
+        </div>
+
+        {isOwner && (
+          <div className="mb-list">
+            {notes.length === 0 ? (
+              <p className="mg-note">아직 도착한 쪽지가 없습니다.</p>
+            ) : (
+              [...notes].reverse().map((note) => (
+                <div className="mb-note" key={note.id}>
+                  <div className="mb-note-head">
+                    <b>{note.from}</b>
+                    <span>{formatMailTime(note.at)}</span>
+                  </div>
+                  <p>{note.text}</p>
+                  <button className="mt-btn mb-del" onClick={() => onDelete(note.id)}>
+                    삭제
+                  </button>
+                </div>
+              ))
+            )}
+          </div>
+        )}
+
+        <label className="mt-label" htmlFor="mt-mailbox-text">
+          {isOwner ? "쪽지 쓰기" : "쪽지 남기기"}
+        </label>
+        <textarea
+          id="mt-mailbox-text"
+          className="mt-field mb-textarea"
+          rows={3}
+          value={text}
+          onChange={(event) => setText(event.target.value.slice(0, 200))}
+          placeholder={`${owner}에게 남길 쪽지 (최대 200자)`}
+        />
+        <div className="mt-actions">
+          <button className="mt-btn" onClick={onClose}>
+            닫기
+          </button>
+          <button
+            className="mt-btn mt-btn-accent"
+            disabled={!text.trim()}
+            onClick={() => {
+              onAdd(text);
+              setText("");
+            }}
+          >
+            쪽지 넣기
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function formatMailTime(at: number) {
+  return new Date(at).toLocaleString("ko-KR", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
 }
 
 function outMeasure(context: CanvasRenderingContext2D, text: string) {

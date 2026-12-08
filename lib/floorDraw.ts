@@ -2,6 +2,7 @@
 import type { Theme } from "./themes";
 import type { AreaKind, Floor, Furniture, Trigger } from "./building";
 import { TILE, type Rect } from "./world";
+import { conferenceSeats } from "./seating";
 
 function rgba(hex: string, alpha: number) {
   const value = hex.replace("#", "");
@@ -308,6 +309,134 @@ function drawTable(context: CanvasRenderingContext2D, rect: Rect) {
   context.beginPath();
   context.ellipse(cx - rx * 0.2, cy - ry * 0.32, rx * 0.48, ry * 0.32, 0, 0, Math.PI * 2);
   context.fill();
+}
+
+/** 긴 사각 회의 테이블 — 의자는 그리지 않고 테이블만 3D로 그린다. */
+function drawConferenceTable(context: CanvasRenderingContext2D, rect: Rect) {
+  const { x, y, w, h } = px(rect);
+  const r = 12;
+  // 그림자
+  context.fillStyle = "rgba(15,23,42,0.14)";
+  context.beginPath();
+  context.roundRect(x + 4, y + h - 2, w, 12, r);
+  context.fill();
+  // 다리 4개
+  context.fillStyle = "#8a6a4a";
+  for (const [lx, ly] of [
+    [x + 20, y + h - 6],
+    [x + w - 28, y + h - 6],
+    [x + 20, y + 6],
+    [x + w - 28, y + 6],
+  ]) {
+    context.fillRect(lx, ly, 6, 14);
+  }
+  // 상판 두께(옆면)
+  context.fillStyle = "#c9a87f";
+  context.beginPath();
+  context.roundRect(x, y + 6, w, h, r);
+  context.fill();
+  // 상판
+  context.fillStyle = "#efe2cd";
+  context.beginPath();
+  context.roundRect(x, y, w, h, r);
+  context.fill();
+  context.strokeStyle = "rgba(120,80,40,0.28)";
+  context.lineWidth = 1.5;
+  context.stroke();
+  // 하이라이트
+  context.fillStyle = "rgba(255,255,255,0.32)";
+  context.beginPath();
+  context.roundRect(x + 12, y + 8, w - 24, Math.max(5, h * 0.34), 8);
+  context.fill();
+}
+
+/** 건물 안 방의 내부 출입문 — 건물 파사드가 아니라 복도 쪽 문 + 간판 + 매트. */
+function drawDoor(context: CanvasRenderingContext2D, rect: Rect, label: string, accent: string) {
+  const { x, y, w, h } = px(rect);
+  // 입구 매트(점선)
+  context.fillStyle = rgba(accent, 0.14);
+  context.beginPath();
+  context.roundRect(x + 6, y + h - 4, w - 12, 16, 6);
+  context.fill();
+  context.strokeStyle = rgba(accent, 0.6);
+  context.lineWidth = 2;
+  context.setLineDash([6, 4]);
+  context.beginPath();
+  context.roundRect(x + 6, y + h - 4, w - 12, 16, 6);
+  context.stroke();
+  context.setLineDash([]);
+  // 문틀
+  context.fillStyle = "#cbd5e1";
+  context.beginPath();
+  context.roundRect(x + 2, y + h - 8, w - 4, h - 6, 6);
+  context.fill();
+  // 도어 리프 2짝
+  const leafW = (w - 16) / 2;
+  context.strokeStyle = "rgba(15,23,42,0.35)";
+  context.lineWidth = 1;
+  for (let i = 0; i < 2; i += 1) {
+    context.fillStyle = accent;
+    context.beginPath();
+    context.roundRect(x + 8 + i * leafW, y + 8, leafW, h - 22, 3);
+    context.fill();
+    context.stroke();
+  }
+  // 손잡이
+  context.fillStyle = "#f1f5f9";
+  context.beginPath();
+  context.arc(x + w / 2 - 3, y + h - 14, 1.8, 0, Math.PI * 2);
+  context.fill();
+  context.beginPath();
+  context.arc(x + w / 2 + 3, y + h - 14, 1.8, 0, Math.PI * 2);
+  context.fill();
+  // 간판
+  const plateW = Math.min(w - 10, 18 + label.length * 13);
+  context.fillStyle = accent;
+  context.beginPath();
+  context.roundRect(x + w / 2 - plateW / 2, y - 2, plateW, 20, 6);
+  context.fill();
+  context.fillStyle = "#ffffff";
+  context.font = "700 13px system-ui, sans-serif";
+  context.textAlign = "center";
+  context.textBaseline = "middle";
+  context.fillText(label, x + w / 2, y + 8);
+  context.textAlign = "left";
+  context.textBaseline = "top";
+}
+
+/** 회의실 동적 좌석 — 유저 수+5 의자와 직책(이사·대표·전무) 명패를 그린다. */
+export function drawConferenceChairs(
+  context: CanvasRenderingContext2D,
+  rect: Rect,
+  count: number,
+  titles: string[]
+) {
+  const seats = conferenceSeats(rect, count, titles);
+  const opposite: Record<"up" | "down" | "left" | "right", "up" | "down" | "left" | "right"> = {
+    up: "down",
+    down: "up",
+    left: "right",
+    right: "left",
+  };
+  for (const seat of seats) {
+    const cx = seat.x * TILE;
+    const cy = seat.y * TILE;
+    drawChair(context, cx, cy, opposite[seat.face]);
+    if (seat.title) {
+      context.font = "700 11px system-ui, sans-serif";
+      const tw = context.measureText(seat.title).width;
+      context.fillStyle = "#1e293b";
+      context.beginPath();
+      context.roundRect(cx - tw / 2 - 7, cy - 24, tw + 14, 16, 8);
+      context.fill();
+      context.fillStyle = "#fde68a";
+      context.textAlign = "center";
+      context.textBaseline = "middle";
+      context.fillText(seat.title, cx, cy - 16);
+      context.textAlign = "left";
+      context.textBaseline = "top";
+    }
+  }
 }
 
 function drawSofa(context: CanvasRenderingContext2D, rect: Rect, accent: string) {
@@ -1095,8 +1224,8 @@ function drawTrigger(context: CanvasRenderingContext2D, trigger: Trigger) {
   const cy = (r.y + r.h / 2) * TILE;
 
   if (trigger.type === "game") {
-    const meta = { pingpong: "🏓", tt: "🏓", billiards: "🎱", bowling: "🎳", badminton: "🏸", tetris: "🧱", basketball: "🏀", futsal: "⚽", hiking: "⛰️" } as Record<string, string>;
-    const accent = { pingpong: "#dc2626", tt: "#dc2626", billiards: "#0f766e", bowling: "#b45309", badminton: "#7c3aed", tetris: "#2563eb", basketball: "#ea580c", futsal: "#16a34a", hiking: "#0d9488" } as Record<string, string>;
+    const meta = { pingpong: "🏓", tt: "🏓", billiards: "🎱", bowling: "🎳", badminton: "🏸", tetris: "🧱", basketball: "🏀", futsal: "⚽", hiking: "⛰️", storeHeist: "🛒" } as Record<string, string>;
+    const accent = { pingpong: "#dc2626", tt: "#dc2626", billiards: "#0f766e", bowling: "#b45309", badminton: "#7c3aed", tetris: "#2563eb", basketball: "#ea580c", futsal: "#16a34a", hiking: "#0d9488", storeHeist: "#0891b2" } as Record<string, string>;
     context.fillStyle = rgba(accent[trigger.game] ?? "#2f6fed", 0.18);
     context.beginPath();
     context.ellipse(cx, cy + 4, 24, 10, 0, 0, Math.PI * 2);
@@ -1148,6 +1277,41 @@ function drawTrigger(context: CanvasRenderingContext2D, trigger: Trigger) {
   }
 }
 
+/** 임원실 쪽지함 — 편지 봉투가 그려진 작은 우체통 */
+function drawMailbox(context: CanvasRenderingContext2D, rect: Rect, accent: string) {
+  const x = rect.x * TILE;
+  const y = rect.y * TILE;
+  const w = rect.w * TILE;
+  const h = rect.h * TILE;
+
+  context.fillStyle = "rgba(15, 23, 42, 0.15)";
+  context.beginPath();
+  context.ellipse(x + w / 2, y + h + 2, w * 0.42, 5, 0, 0, Math.PI * 2);
+  context.fill();
+
+  context.fillStyle = accent;
+  context.beginPath();
+  context.roundRect(x + 4, y + 5, w - 8, h - 8, 6);
+  context.fill();
+
+  context.fillStyle = "rgba(255, 255, 255, 0.3)";
+  context.beginPath();
+  context.roundRect(x + 9, y + 9, w - 18, 7, 3.5);
+  context.fill();
+
+  context.fillStyle = "#f8fafc";
+  context.beginPath();
+  context.roundRect(x + w / 2 - 9, y + h / 2 - 2, 18, 12, 2.5);
+  context.fill();
+  context.strokeStyle = accent;
+  context.lineWidth = 1.4;
+  context.beginPath();
+  context.moveTo(x + w / 2 - 9, y + h / 2 - 2);
+  context.lineTo(x + w / 2, y + h / 2 + 5);
+  context.lineTo(x + w / 2 + 9, y + h / 2 - 2);
+  context.stroke();
+}
+
 function drawFurniture(
   context: CanvasRenderingContext2D,
   item: Furniture,
@@ -1155,6 +1319,9 @@ function drawFurniture(
   stairs: { up: boolean; down: boolean }
 ) {
   switch (item.type) {
+    case "mailbox":
+      drawMailbox(context, item.rect, item.accent ?? "#0f766e");
+      break;
     case "elevator":
       drawElevator(context, item.rect);
       break;
@@ -1175,6 +1342,12 @@ function drawFurniture(
       break;
     case "table":
       drawTable(context, item.rect);
+      break;
+    case "conferenceTable":
+      drawConferenceTable(context, item.rect);
+      break;
+    case "door":
+      drawDoor(context, item.rect, item.label, item.accent ?? "#475569");
       break;
     case "sofa":
       drawSofa(context, item.rect, item.accent ?? "#2f6fed");

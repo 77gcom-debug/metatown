@@ -165,6 +165,25 @@ export default function TetrisGame() {
         }
       }
       const piece = pieceRef.current;
+      // 예상 낙하 위치(고스트) — 바닥에 닿을 때까지 내려본다.
+      const ghost: Piece = { ...piece };
+      while (!collides(boardRef.current, ghost, 0, 1)) ghost.y += 1;
+      if (ghost.y !== piece.y) {
+        ghost.shape.forEach((row, y) => {
+          row.forEach((value, x) => {
+            if (!value) return;
+            const py = (ghost.y + y) * CELL;
+            const px = (ghost.x + x) * CELL;
+            if (py < 0) return;
+            ctx.fillStyle = "rgba(255, 255, 255, 0.12)";
+            ctx.fillRect(px + 1, py + 1, CELL - 2, CELL - 2);
+            ctx.strokeStyle = "rgba(255, 255, 255, 0.45)";
+            ctx.lineWidth = 1.5;
+            ctx.strokeRect(px + 2, py + 2, CELL - 4, CELL - 4);
+          });
+        });
+      }
+
       ctx.fillStyle = COLORS[(piece.color - 1) % COLORS.length];
       piece.shape.forEach((row, y) => {
         row.forEach((value, x) => {
@@ -212,8 +231,24 @@ export default function TetrisGame() {
       else if (key === "ArrowRight" && !collides(boardRef.current, piece, 1, 0)) piece.x += 1;
       else if (key === "ArrowDown" && !collides(boardRef.current, piece, 0, 1)) piece.y += 1;
       else if (key === "ArrowUp") {
+        // 벽에 붙어 있어도 회전되도록 킥(좌우·위)을 시도한다.
         const rotated = rotate(piece.shape);
-        if (!collides(boardRef.current, { ...piece, shape: rotated }, 0, 0)) piece.shape = rotated;
+        const kicks: [number, number][] = [
+          [0, 0],
+          [-1, 0],
+          [1, 0],
+          [-2, 0],
+          [2, 0],
+          [0, -1],
+        ];
+        for (const [dx, dy] of kicks) {
+          if (!collides(boardRef.current, { ...piece, shape: rotated }, dx, dy)) {
+            piece.shape = rotated;
+            piece.x += dx;
+            piece.y += dy;
+            break;
+          }
+        }
       } else if (key === " ") {
         while (!collides(boardRef.current, piece, 0, 1)) piece.y += 1;
         tick();

@@ -3,12 +3,14 @@
 import { useEffect, useState } from "react";
 import { GAMES, readBest, type GameId } from "@/lib/games";
 import TetrisGame from "./TetrisGame";
-import PongGame from "./PongGame";
+import TableTennisGame from "./TableTennisGame";
+import BadmintonGame from "./BadmintonGame";
 import BowlingGame from "./BowlingGame";
 import BasketballGame from "./BasketballGame";
 import FutsalGame from "./FutsalGame";
 import BilliardsGame from "./BilliardsGame";
 import HikingGame from "./HikingGame";
+import StoreHeistGame from "./StoreHeistGame";
 
 function readAllBest(): Record<string, number> {
   const map: Record<string, number> = {};
@@ -41,9 +43,9 @@ export default function GameHub({ onClose, initialGame }: { onClose: () => void;
       case "tetris":
         return <TetrisGame />;
       case "tt":
-        return <PongGame variant="tt" />;
+        return <TableTennisGame />;
       case "badminton":
-        return <PongGame variant="badminton" />;
+        return <BadmintonGame />;
       case "bowling":
         return <BowlingGame />;
       case "basketball":
@@ -54,6 +56,8 @@ export default function GameHub({ onClose, initialGame }: { onClose: () => void;
         return <BilliardsGame />;
       case "hiking":
         return <HikingGame />;
+      case "storeHeist":
+        return <StoreHeistGame />;
       default:
         return null;
     }
@@ -65,7 +69,7 @@ export default function GameHub({ onClose, initialGame }: { onClose: () => void;
         <div className="mt-modal-head">
           <div>
             <h2 id="mg-title">{meta ? `${meta.emoji} ${meta.name}` : "🎮 미니게임"}</h2>
-            <p>{meta ? meta.hint : "8가지 미니게임. 최고 기록은 이 기기에 저장됩니다."}</p>
+            <p>{meta ? meta.hint : "9가지 미니게임. 최고 기록은 이 기기에 저장됩니다."}</p>
           </div>
           <button className="mt-close" onClick={active ? () => setActive(null) : onClose} aria-label="닫기">
             ×

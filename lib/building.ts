@@ -16,6 +16,10 @@ export type FloorId =
   | "meeting"
   | "lounge"
   | "huddle"
+  | "executiveDirector"
+  | "director"
+  | "pantry"
+  | "officeMeeting"
   | "cafeShop"
   | "burgerShop"
   | "chickenShop"
@@ -34,6 +38,8 @@ export type Furniture =
   | { type: "fridge"; rect: Rect }
   | { type: "coffee"; rect: Rect }
   | { type: "table"; rect: Rect }
+  | { type: "conferenceTable"; rect: Rect }
+  | { type: "door"; rect: Rect; label: string; accent?: string }
   | { type: "sofa"; rect: Rect; accent?: string }
   | { type: "plant"; x: number; y: number }
   | { type: "ashtray"; x: number; y: number }
@@ -47,6 +53,7 @@ export type Furniture =
   | { type: "notice"; rect: Rect }
   | { type: "pad"; rect: Rect; accent?: string }
   | { type: "shelf"; rect: Rect }
+  | { type: "mailbox"; rect: Rect; accent?: string }
   | { type: "court"; game: GameId; rect: Rect }
   | { type: "label"; x: number; y: number; text: string; accent?: string };
 
@@ -56,6 +63,7 @@ export type Trigger =
   | { type: "info"; rect: Rect }
   | { type: "board"; rect: Rect }
   | { type: "notice"; rect: Rect }
+  | { type: "mailbox"; rect: Rect; room: FloorId; owner: string }
   | { type: "enter"; rect: Rect; target: FloorId; at?: Point }
   | { type: "exit"; rect: Rect; target: FloorId; at?: Point }
   | { type: "game"; rect: Rect; game: GameId };
@@ -120,8 +128,56 @@ function roomWalls(r: Rect, door?: { at: number; w: number; side?: "top" | "bott
   return walls;
 }
 
-function makeWorld(solids: Rect[], desks: Desk[] = []): World {
-  return { w: BW, h: BH, tiles: new Uint8Array(BW * BH), solids, desks };
+function makeWorld(solids: Rect[], desks: Desk[] = [], w = BW, h = BH): World {
+  return { w, h, tiles: new Uint8Array(w * h), solids, desks };
+}
+
+/** 작은 방(층 내부) 공통 벽 — 아래 중앙에 출구 구멍을 낸다. */
+function roomBox(cw: number, ch: number, gapW = 2): Rect[] {
+  const gx = (cw - gapW) / 2;
+  return [
+    { x: 0, y: 0, w: cw, h: TH },
+    { x: 0, y: 0, w: TH, h: ch },
+    { x: cw - TH, y: 0, w: TH, h: ch },
+    { x: 0, y: ch - TH, w: gx, h: TH },
+    { x: gx + gapW, y: ch - TH, w: cw - gx - gapW, h: TH },
+  ];
+}
+
+/** 3F 임원 방 내부 공통 뼈대 — 20×13(층 지도의 1/4 면적) 크기로 작게 만든다. */
+const ROOM_W = 20;
+const ROOM_H = 13;
+function vipRoom(id: FloorId, name: string, furniture: Furniture[], extraSolids: Rect[], at: Point): Floor {
+  const walls = roomBox(ROOM_W, ROOM_H);
+  const gx = (ROOM_W - 2) / 2;
+  return {
+    id,
+    label: "3F",
+    name,
+    world: makeWorld([...walls, ...extraSolids], [], ROOM_W, ROOM_H),
+    spawn: { x: 10, y: 9.5 },
+    arrivals: { elevator: { x: 10, y: 9.5 }, stairs: { x: 10, y: 9.5 }, enter: { x: 10, y: 9.5 } },
+    areas: [
+      { rect: { x: 1, y: 1, w: ROOM_W - 2, h: ROOM_H - 2 }, kind: "wood" },
+      { rect: { x: 3, y: 6, w: ROOM_W - 6, h: 5 }, kind: "carpet" },
+    ],
+    walls,
+    furniture,
+    triggers: [{ type: "exit", rect: { x: gx, y: ROOM_H - 1.6, w: 2, h: 1 }, target: "exec", at }],
+  };
+}
+
+/** 임원실 쪽지함 — 방 오른쪽 아래에 설치한다. 내용은 해당 직책만 열람할 수 있다. */
+function attachMailbox(floor: Floor, owner: string, accent: string) {
+  const box: Rect = { x: 15.8, y: 10.1, w: 2.6, h: 1.8 };
+  floor.furniture.push({ type: "mailbox", rect: box, accent });
+  floor.world.solids.push(box);
+  floor.triggers.push({
+    type: "mailbox",
+    room: floor.id,
+    owner,
+    rect: { x: 14.2, y: 10.3, w: 1.6, h: 1.8 },
+  });
 }
 
 function gameName(game: GameId) {
@@ -287,9 +343,6 @@ function lobbyFloor(): Floor {
 
 function officeFloor(): Floor {
   const walls = outerWalls();
-  const pantryWalls = roomWalls({ x: 29, y: 2, w: 10, h: 7 }, { at: 32, w: 2 });
-  const podA = roomWalls({ x: 2, y: 2, w: 8, h: 5 }, { at: 5, w: 2 });
-  const podB = roomWalls({ x: 2, y: 9, w: 8, h: 5 }, { at: 5, w: 2 });
   const deskRows = [4, 7, 10, 14, 17, 20];
   const desks: Desk[] = [];
   for (const y of deskRows) {
@@ -297,30 +350,27 @@ function officeFloor(): Floor {
       desks.push({ x, y, variant: (x * 7 + y * 13) % 4 });
     }
   }
+  // 탕비실·회의실은 건물이 아니라 '건물 안의 방' — 외부 파사드 대신 내부 출입문만 표시하고,
+  // 문에 닿으면 별도 층으로 들어가 해당 방 내부만 보인다.
+  const meetingDoor: Rect = { x: 4, y: 2.2, w: 4, h: 2.4 };
+  const pantryDoor: Rect = { x: 31, y: 2.2, w: 4, h: 2.4 };
   const furniture: Furniture[] = [
     { type: "elevator", rect: { x: 36, y: 12, w: 3, h: 6 } },
     { type: "stairs", rect: { x: 1, y: 16, w: 7, h: 6 } },
-    { type: "counter", rect: { x: 30, y: 3, w: 8, h: 1 } },
-    { type: "fridge", rect: { x: 37, y: 3, w: 1, h: 2 } },
-    { type: "coffee", rect: { x: 30, y: 4.4, w: 2, h: 1 } },
-    { type: "table", rect: { x: 32, y: 6, w: 3, h: 1.4 } },
+    { type: "door", rect: meetingDoor, label: "회의실", accent: "#0f766e" },
+    { type: "door", rect: pantryDoor, label: "탕비실", accent: "#b45309" },
     { type: "sofa", rect: { x: 26, y: 18, w: 7, h: 3 }, accent: "#0ea5a4" },
     { type: "plant", x: 2, y: 14 },
     { type: "plant", x: 38, y: 15 },
-    { type: "label", x: 2.2, y: 2.2, text: "회의실" },
-    { type: "label", x: 30, y: 2.05, text: "탕비실" },
     { type: "label", x: 19, y: 12.5, text: "오픈 오피스" },
     { type: "label", x: 26.4, y: 21.4, text: "라운지" },
   ];
   const solids = [
     ...walls,
-    ...pantryWalls,
-    ...podA,
-    ...podB,
+    meetingDoor,
+    pantryDoor,
     { x: 36, y: 12, w: 3, h: 6 },
     { x: 1, y: 16, w: 7, h: 6 },
-    { x: 30, y: 3, w: 8, h: 1 },
-    { x: 37, y: 3, w: 1, h: 2 },
   ];
   return {
     id: "office",
@@ -334,102 +384,154 @@ function officeFloor(): Floor {
       { rect: { x: 1, y: 12, w: 38, h: 2 }, kind: "aisle" },
       { rect: { x: 19, y: 1, w: 2, h: 24 }, kind: "aisle" },
     ],
-    walls: [...walls, ...pantryWalls, ...podA, ...podB],
+    walls,
     furniture,
     triggers: [
       { type: "elevator", rect: { x: 35, y: 13, w: 1, h: 4 } },
       { type: "stairs", dir: "up", rect: { x: 1.6, y: 15.4, w: 2.6, h: 1 } },
       { type: "stairs", dir: "down", rect: { x: 4.4, y: 15.4, w: 2.6, h: 1 } },
+      { type: "enter", rect: { x: 5, y: 4.9, w: 2, h: 1 }, target: "officeMeeting" },
+      { type: "enter", rect: { x: 32, y: 4.9, w: 2, h: 1 }, target: "pantry" },
     ],
   };
 }
 
-function execFloor(): Floor {
-  const walls = outerWalls();
-  // 복도 양옆으로 대표실·회의실·휴게실·미팅룸 입구만 배치한다. (내부는 별도 층)
-  const rooms: Furniture[] = [
-    { type: "building", rect: { x: 8, y: 2, w: 13, h: 7.5 }, label: "대표실", accent: "#1e3a8a", door: "bottom" },
-    { type: "building", rect: { x: 23, y: 2, w: 13, h: 7.5 }, label: "회의실", accent: "#0f766e", door: "bottom" },
-    { type: "building", rect: { x: 8, y: 16.5, w: 13, h: 7.5 }, label: "휴게실", accent: "#b45309", door: "top" },
-    { type: "building", rect: { x: 23, y: 16.5, w: 13, h: 7.5 }, label: "미팅룸", accent: "#7c3aed", door: "top" },
-  ];
-  const roomRects = [
-    { x: 8, y: 2, w: 13, h: 7.5 },
-    { x: 23, y: 2, w: 13, h: 7.5 },
-    { x: 8, y: 16.5, w: 13, h: 7.5 },
-    { x: 23, y: 16.5, w: 13, h: 7.5 },
-  ];
+/** 2F 탕비실 내부 — 커피·정수기·간이 테이블 (작은 방) */
+const PANTRY_W = 20;
+const PANTRY_H = 12;
+function pantryFloor(): Floor {
+  const walls = roomBox(PANTRY_W, PANTRY_H);
+  const gx = (PANTRY_W - 2) / 2;
   const furniture: Furniture[] = [
-    { type: "elevator", rect: { x: 36, y: 11, w: 3, h: 5 } },
-    { type: "stairs", rect: { x: 1, y: 17, w: 6.5, h: 7 } },
-    { type: "board", rect: { x: 8.5, y: 10.2, w: 4.2, h: 1.1 } },
-    ...rooms,
-    { type: "plant", x: 7, y: 13.6 },
-    { type: "plant", x: 20.5, y: 13 },
-    { type: "plant", x: 33, y: 13.6 },
+    { type: "counter", rect: { x: 2, y: 2, w: 6, h: 1.2 } },
+    { type: "coffee", rect: { x: 2.6, y: 3.4, w: 1.6, h: 1 } },
+    { type: "fridge", rect: { x: 13, y: 2, w: 1.4, h: 2.4 } },
+    { type: "fridge", rect: { x: 15.2, y: 2, w: 1.4, h: 2.4 } },
+    { type: "table", rect: { x: 5, y: 6.5, w: 4.5, h: 2.5 } },
+    { type: "plant", x: 2, y: 9.2 },
+    { type: "plant", x: 17.2, y: 9.2 },
+    { type: "label", x: 2.2, y: 1.15, text: "☕ 탕비실" },
   ];
   const solids = [
     ...walls,
-    ...roomRects,
-    { x: 36, y: 11, w: 3, h: 5 },
-    { x: 1, y: 17, w: 6.5, h: 7 },
-    { x: 8.5, y: 10.2, w: 4.2, h: 1.1 },
+    { x: 2, y: 2, w: 6, h: 1.2 },
+    { x: 13, y: 2, w: 1.4, h: 2.4 },
+    { x: 15.2, y: 2, w: 1.4, h: 2.4 },
   ];
+  return {
+    id: "pantry",
+    label: "2F",
+    name: "탕비실",
+    world: makeWorld(solids, [], PANTRY_W, PANTRY_H),
+    spawn: { x: 10, y: 9.5 },
+    arrivals: { elevator: { x: 10, y: 9.5 }, stairs: { x: 10, y: 9.5 }, enter: { x: 10, y: 9.5 } },
+    areas: [
+      { rect: { x: 1, y: 1, w: PANTRY_W - 2, h: PANTRY_H - 2 }, kind: "wood" },
+      { rect: { x: 3, y: 5, w: PANTRY_W - 6, h: 4.5 }, kind: "carpet" },
+    ],
+    walls,
+    furniture,
+    triggers: [{ type: "exit", rect: { x: gx, y: PANTRY_H - 1.6, w: 2, h: 1 }, target: "office", at: { x: 33, y: 6.2 } }],
+  };
+}
+
+/** 2F 회의실 내부 — 긴 사각 회의 테이블 (의자는 유저 수+5로 런타임에 배치) */
+function officeMeetingFloor(): Floor {
+  const walls = outerWalls({ x: 19, w: 2 });
+  const furniture: Furniture[] = [
+    { type: "conferenceTable", rect: { x: 10, y: 11, w: 20, h: 5 } },
+    { type: "board", rect: { x: 13, y: 1.2, w: 6, h: 1.3 } },
+    { type: "counter", rect: { x: 30, y: 2.5, w: 6, h: 1 } },
+    { type: "coffee", rect: { x: 31, y: 3.7, w: 2, h: 1 } },
+    { type: "plant", x: 4, y: 5 },
+    { type: "plant", x: 35, y: 20 },
+    { type: "label", x: 4.2, y: 1.2, text: "회의실" },
+  ];
+  const solids = [...walls, { x: 13, y: 1.2, w: 6, h: 1.3 }, { x: 30, y: 2.5, w: 6, h: 1 }];
+  return {
+    id: "officeMeeting",
+    label: "2F",
+    name: "회의실",
+    world: makeWorld(solids),
+    spawn: { x: 20, y: 22 },
+    arrivals: { elevator: { x: 20, y: 22 }, stairs: { x: 20, y: 22 }, enter: { x: 20, y: 22 } },
+    areas: [{ rect: { x: 1, y: 1, w: 38, h: 24 }, kind: "carpet" }],
+    walls,
+    furniture,
+    triggers: [{ type: "exit", rect: { x: 19, y: 24.6, w: 2, h: 1 }, target: "office", at: { x: 6.5, y: 6.2 } }],
+  };
+}
+
+
+function execFloor(): Floor {
+  // 3F는 건물 안의 층이므로 건물 파사드 대신 내부 출입문만 둔다.
+  // 풀사이즈(40×26)보다 조금 좁은 32×22 로 맞춘다(너무 작지도, 너무 넓지도 않게).
+  const CW = 32;
+  const CH = 22;
+  const walls: Rect[] = [
+    { x: 0, y: 0, w: CW, h: TH },
+    { x: 0, y: 0, w: TH, h: CH },
+    { x: CW - TH, y: 0, w: TH, h: CH },
+    { x: 0, y: CH - TH, w: CW, h: TH },
+  ];
+  const doors: { rect: Rect; label: string; accent: string; target: FloorId; tx: number }[] = [
+    { rect: { x: 3, y: 2, w: 3, h: 2 }, label: "대표실", accent: "#1e3a8a", target: "ceo", tx: 4.5 },
+    { rect: { x: 10, y: 2, w: 3, h: 2 }, label: "전무실", accent: "#0f766e", target: "executiveDirector", tx: 11.5 },
+    { rect: { x: 17, y: 2, w: 3, h: 2 }, label: "이사실", accent: "#b45309", target: "director", tx: 18.5 },
+    { rect: { x: 24, y: 2, w: 3, h: 2 }, label: "미팅룸", accent: "#7c3aed", target: "huddle", tx: 25.5 },
+  ];
+  const elevatorRect: Rect = { x: 28.5, y: 14, w: 2.5, h: 4 };
+  const stairsRect: Rect = { x: 2, y: 14, w: 5, h: 5 };
+  const furniture: Furniture[] = [
+    { type: "elevator", rect: elevatorRect },
+    { type: "stairs", rect: stairsRect },
+    ...doors.map<Furniture>((d) => ({ type: "door", rect: d.rect, label: d.label, accent: d.accent })),
+    { type: "plant", x: 2, y: 9 },
+    { type: "plant", x: 29, y: 9 },
+    { type: "label", x: 2, y: 10.5, text: "임원실 복도" },
+  ];
+  const solids = [...walls, elevatorRect, stairsRect, ...doors.map((d) => d.rect)];
   return {
     id: "exec",
     label: "3F",
     name: "임원실",
-    world: makeWorld(solids),
-    spawn: { x: 20, y: 13 },
-    arrivals: { elevator: { x: 34.4, y: 13.4 }, stairs: { x: 4.4, y: 15.2 }, enter: { x: 20, y: 13 } },
-    areas: [{ rect: { x: 1, y: 1, w: 38, h: 24 }, kind: "wood" }],
+    world: makeWorld(solids, [], CW, CH),
+    spawn: { x: 16, y: 10.5 },
+    arrivals: { elevator: { x: 27.5, y: 16 }, stairs: { x: 4, y: 12.2 }, enter: { x: 16, y: 10.5 } },
+    areas: [
+      { rect: { x: 1, y: 1, w: CW - 2, h: CH - 2 }, kind: "wood" },
+      { rect: { x: 1, y: 10, w: CW - 2, h: 2 }, kind: "aisle" },
+    ],
     walls,
     furniture,
     triggers: [
-      { type: "elevator", rect: { x: 35, y: 12, w: 1, h: 3 } },
-      { type: "stairs", dir: "up", rect: { x: 1.4, y: 16, w: 2.5, h: 1 } },
-      { type: "stairs", dir: "down", rect: { x: 4.2, y: 16, w: 2.5, h: 1 } },
-      { type: "board", rect: { x: 9, y: 11.5, w: 2.6, h: 1 } },
-      { type: "enter", rect: { x: 13.5, y: 9.6, w: 2, h: 1 }, target: "ceo" },
-      { type: "enter", rect: { x: 28.5, y: 9.6, w: 2, h: 1 }, target: "meeting" },
-      { type: "enter", rect: { x: 13.5, y: 15.7, w: 2, h: 1 }, target: "lounge" },
-      { type: "enter", rect: { x: 28.5, y: 15.7, w: 2, h: 1 }, target: "huddle" },
+      { type: "elevator", rect: { x: 27.8, y: 15, w: 1, h: 2 } },
+      { type: "stairs", dir: "up", rect: { x: 2.4, y: 12.8, w: 2.2, h: 1 } },
+      { type: "stairs", dir: "down", rect: { x: 4.8, y: 12.8, w: 2.2, h: 1 } },
+      ...doors.map<Trigger>((d) => ({ type: "enter", rect: { x: d.tx - 1, y: 4.4, w: 2, h: 1 }, target: d.target })),
     ],
   };
 }
 
-/** 대표실 — 넓은 책상과 응접 소파 */
+/** 대표실 — 컴팩트한 임원실(20×13) */
 function ceoFloor(): Floor {
-  const walls = outerWalls({ x: 19, w: 2 });
-  const furniture: Furniture[] = [
-    { type: "infoDesk", rect: { x: 14, y: 4, w: 12, h: 2 } },
-    { type: "sofa", rect: { x: 18, y: 1.8, w: 4, h: 1.6 }, accent: "#334155" },
-    { type: "board", rect: { x: 4, y: 1.2, w: 5, h: 1.2 } },
-    { type: "sofa", rect: { x: 7, y: 13, w: 6, h: 3 }, accent: "#1d4ed8" },
-    { type: "sofa", rect: { x: 27, y: 13, w: 6, h: 3 }, accent: "#2f6fed" },
-    { type: "table", rect: { x: 18, y: 14, w: 4, h: 2.4 } },
-    { type: "plant", x: 4, y: 8 },
-    { type: "plant", x: 35, y: 8 },
-    { type: "plant", x: 4, y: 21 },
-    { type: "plant", x: 35, y: 21 },
-    { type: "label", x: 13.6, y: 2.9, text: "대표 책상" },
-  ];
-  const solids = [...walls, { x: 14, y: 4, w: 12, h: 2 }, { x: 4, y: 1.2, w: 5, h: 1.2 }];
-  return {
-    id: "ceo",
-    label: "3F",
-    name: "대표실",
-    world: makeWorld(solids),
-    spawn: { x: 20, y: 22 },
-    arrivals: { elevator: { x: 20, y: 22 }, stairs: { x: 20, y: 22 }, enter: { x: 20, y: 22 } },
-    areas: [
-      { rect: { x: 1, y: 1, w: 38, h: 24 }, kind: "wood" },
-      { rect: { x: 6, y: 11.5, w: 28, h: 8.5 }, kind: "carpet" },
+  const floor = vipRoom(
+    "ceo",
+    "대표실",
+    [
+      { type: "infoDesk", rect: { x: 5, y: 2, w: 10, h: 1.8 } },
+      { type: "sofa", rect: { x: 3, y: 6, w: 4, h: 1.6 }, accent: "#1d4ed8" },
+      { type: "sofa", rect: { x: 13, y: 6, w: 4, h: 1.6 }, accent: "#2f6fed" },
+      { type: "table", rect: { x: 7.5, y: 6.6, w: 4, h: 2.2 } },
+      { type: "plant", x: 2, y: 9.5 },
+      { type: "plant", x: 17, y: 9.5 },
+      { type: "label", x: 5.4, y: 1.2, text: "대표 책상" },
     ],
-    walls,
-    furniture,
-    triggers: [{ type: "exit", rect: { x: 19, y: 24.6, w: 2, h: 1 }, target: "exec", at: { x: 14.5, y: 11.4 } }],
-  };
+    [{ x: 5, y: 2, w: 10, h: 1.8 }],
+    { x: 4.5, y: 6 }
+  );
+  attachMailbox(floor, "대표", "#1e3a8a");
+  return floor;
 }
 
 /** 회의실 — 긴 회의 테이블과 화이트보드 */
@@ -492,30 +594,61 @@ function loungeFloor(): Floor {
   };
 }
 
-/** 미팅룸 — 작은 회의 공간 */
+/** 미팅룸 — 컴팩트한 회의 공간(20×13) */
 function huddleFloor(): Floor {
-  const walls = outerWalls({ x: 19, w: 2 });
-  const furniture: Furniture[] = [
-    { type: "table", rect: { x: 14, y: 10, w: 12, h: 5 } },
-    { type: "board", rect: { x: 16, y: 1.2, w: 5, h: 1.2 } },
-    { type: "coffee", rect: { x: 33, y: 3, w: 2, h: 1 } },
-    { type: "plant", x: 4, y: 4 },
-    { type: "plant", x: 35, y: 20 },
-    { type: "label", x: 18.2, y: 16, text: "미팅룸" },
-  ];
-  const solids = [...walls, { x: 16, y: 1.2, w: 5, h: 1.2 }];
-  return {
-    id: "huddle",
-    label: "3F",
-    name: "미팅룸",
-    world: makeWorld(solids),
-    spawn: { x: 20, y: 22 },
-    arrivals: { elevator: { x: 20, y: 22 }, stairs: { x: 20, y: 22 }, enter: { x: 20, y: 22 } },
-    areas: [{ rect: { x: 1, y: 1, w: 38, h: 24 }, kind: "carpet" }],
-    walls,
-    furniture,
-    triggers: [{ type: "exit", rect: { x: 19, y: 24.6, w: 2, h: 1 }, target: "exec", at: { x: 29.5, y: 14.9 } }],
-  };
+  return vipRoom(
+    "huddle",
+    "미팅룸",
+    [
+      { type: "table", rect: { x: 5, y: 5, w: 10, h: 4 } },
+      { type: "board", rect: { x: 6, y: 1.2, w: 5, h: 1.2 } },
+      { type: "coffee", rect: { x: 15.5, y: 1.6, w: 2, h: 1 } },
+      { type: "plant", x: 2, y: 10.5 },
+      { type: "plant", x: 17, y: 10.5 },
+      { type: "label", x: 2, y: 10.8, text: "미팅룸" },
+    ],
+    [{ x: 6, y: 1.2, w: 5, h: 1.2 }],
+    { x: 25.5, y: 6 }
+  );
+}
+
+/** 전무실 — 컴팩트한 임원실(20×13) */
+function executiveDirectorFloor(): Floor {
+  const floor = vipRoom(
+    "executiveDirector",
+    "전무실",
+    [
+      { type: "infoDesk", rect: { x: 5, y: 2, w: 10, h: 1.8 } },
+      { type: "sofa", rect: { x: 3, y: 6.4, w: 5, h: 1.8 }, accent: "#0f766e" },
+      { type: "table", rect: { x: 10.5, y: 6.6, w: 5, h: 2.4 } },
+      { type: "plant", x: 2, y: 9.5 },
+      { type: "plant", x: 17, y: 9.5 },
+      { type: "label", x: 5.4, y: 1.2, text: "전무 책상" },
+    ],
+    [{ x: 5, y: 2, w: 10, h: 1.8 }],
+    { x: 11.5, y: 6 }
+  );
+  attachMailbox(floor, "전무", "#0f766e");
+  return floor;
+}
+
+/** 이사실 — 컴팩트한 임원실(20×13) */
+function directorFloor(): Floor {
+  const floor = vipRoom(
+    "director",
+    "이사실",
+    [
+      { type: "infoDesk", rect: { x: 4, y: 2, w: 9, h: 1.8 } },
+      { type: "table", rect: { x: 9, y: 6.4, w: 6, h: 2.5 } },
+      { type: "plant", x: 2, y: 6.5 },
+      { type: "plant", x: 17, y: 6.5 },
+      { type: "label", x: 4.4, y: 1.2, text: "이사 책상" },
+    ],
+    [{ x: 4, y: 2, w: 9, h: 1.8 }],
+    { x: 18.5, y: 6 }
+  );
+  attachMailbox(floor, "이사", "#b45309");
+  return floor;
 }
 
 /** 상가 공통 뼈대 — 아래쪽 출구로 도시의 해당 입구 앞으로 돌아간다. */
@@ -657,7 +790,7 @@ function maratangShopFloor(): Floor {
 
 /** 🏪 편의점 내부 */
 function storeShopFloor(): Floor {
-  return shopFloor(
+  const floor = shopFloor(
     "storeShop",
     "편의점",
     [
@@ -686,6 +819,9 @@ function storeShopFloor(): Floor {
     ],
     { x: 24.7, y: 9.9 }
   );
+  // 🛒 물건 훔치기 미니게임 — 진열대 앞 통로
+  floor.triggers.push({ type: "game", game: "storeHeist", rect: { x: 6.5, y: 14.2, w: 3, h: 1.6 } });
+  return floor;
 }
 
 function gamesFloor(): Floor {
@@ -782,7 +918,7 @@ function roofFloor(): Floor {
     triggers: [
       { type: "elevator", rect: { x: 2, y: 19.2, w: 2, h: 1 } },
       { type: "stairs", dir: "down", rect: { x: 7.6, y: 18.8, w: 6.1, h: 1 } },
-      { type: "game", game: "futsal", rect: { x: 11, y: 16.8, w: 3, h: 1.2 } },
+      // 풋살은 옥상 코트에 실제 공이 소환되는 멀티 플레이로 바뀌었다(트리거 없음).
     ],
   };
 }
@@ -817,6 +953,18 @@ export function getFloor(id: FloorId): Floor {
       break;
     case "huddle":
       floor = huddleFloor();
+      break;
+    case "executiveDirector":
+      floor = executiveDirectorFloor();
+      break;
+    case "director":
+      floor = directorFloor();
+      break;
+    case "pantry":
+      floor = pantryFloor();
+      break;
+    case "officeMeeting":
+      floor = officeMeetingFloor();
       break;
     case "cafeShop":
       floor = cafeShopFloor();
