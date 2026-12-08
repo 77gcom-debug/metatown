@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { GAMES, readBest, type GameId } from "@/lib/games";
+import { GAMES, readBest, readRank, type GameId, type RankEntry } from "@/lib/games";
 import TetrisGame from "./TetrisGame";
 import TableTennisGame from "./TableTennisGame";
 import BadmintonGame from "./BadmintonGame";
@@ -18,13 +18,27 @@ function readAllBest(): Record<string, number> {
   return map;
 }
 
+function readAllRank(): Record<string, RankEntry[]> {
+  const map: Record<string, RankEntry[]> = {};
+  for (const game of GAMES) map[game.id] = readRank(game.id);
+  return map;
+}
+
 export default function GameHub({ onClose, initialGame }: { onClose: () => void; initialGame?: GameId | null }) {
   const [active, setActive] = useState<GameId | null>(initialGame ?? null);
   const [best, setBest] = useState<Record<string, number>>({});
+  const [rank, setRank] = useState<Record<string, RankEntry[]>>({});
 
   useEffect(() => {
     setBest(readAllBest());
+    setRank(readAllRank());
   }, []);
+
+  // 게임을 마치고 목록/다른 게임으로 돌아올 때 기록을 다시 읽는다.
+  useEffect(() => {
+    setBest(readAllBest());
+    setRank(readAllRank());
+  }, [active]);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -82,6 +96,23 @@ export default function GameHub({ onClose, initialGame }: { onClose: () => void;
               <button className="mt-btn" onClick={() => setActive(null)}>
                 ← 게임 목록
               </button>
+            </div>
+            <div className="mg-rank">
+              <div className="mg-rank-head">🏆 랭킹 Top 5</div>
+              {(rank[active] ?? []).length > 0 ? (
+                <ol className="mg-rank-list">
+                  {(rank[active] ?? []).map((entry, index) => (
+                    <li key={`${entry.name}-${index}`}>
+                      <span>
+                        {index + 1}위 {entry.name}
+                      </span>
+                      <b>{entry.score}</b>
+                    </li>
+                  ))}
+                </ol>
+              ) : (
+                <p className="mg-rank-empty">아직 기록이 없습니다 — 한 판 플레이해 보세요.</p>
+              )}
             </div>
             {renderGame()}
           </>

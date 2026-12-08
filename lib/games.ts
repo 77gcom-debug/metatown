@@ -32,6 +32,63 @@ export const GAMES: GameMeta[] = [
 ];
 
 const BEST_KEY = "metatown:game-best:v1";
+const RANK_KEY = "metatown:game-rank:v1";
+const RANK_LIMIT = 5;
+
+export type RankEntry = { name: string; score: number; at: number };
+
+/** 사원증 이름(없으면 게스트) — 랭킹에 기록될 이름. */
+function readPlayerName(): string {
+  try {
+    const raw = localStorage.getItem("metatown:profile");
+    const profile = raw ? (JSON.parse(raw) as { name?: unknown }) : null;
+    if (profile && typeof profile.name === "string" && profile.name.trim()) return profile.name.trim().slice(0, 10);
+    const userRaw = localStorage.getItem("metatown:kakao-user");
+    const user = userRaw ? (JSON.parse(userRaw) as { nickname?: unknown }) : null;
+    if (user && typeof user.nickname === "string" && user.nickname.trim()) return user.nickname.trim().slice(0, 10);
+  } catch {
+    /* 저장소 접근 실패는 무시 */
+  }
+  return "게스트";
+}
+
+/** 게임별 상위 5위 기록 */
+export function readRank(id: GameId): RankEntry[] {
+  if (typeof window === "undefined") return [];
+  try {
+    const raw = localStorage.getItem(RANK_KEY);
+    const parsed = raw ? (JSON.parse(raw) as Record<string, RankEntry[]>) : {};
+    const list = parsed?.[id];
+    return Array.isArray(list) ? list.slice(0, RANK_LIMIT) : [];
+  } catch {
+    return [];
+  }
+}
+
+/** 이번 판 점수를 랭킹에 반영하고 상위 5위를 돌려준다. (같은 이름은 최고 점수로 합친다) */
+export function saveRank(id: GameId, score: number): RankEntry[] {
+  if (typeof window === "undefined") return [];
+  const value = Math.round(score);
+  if (!Number.isFinite(value) || value <= 0) return readRank(id);
+  const name = readPlayerName();
+  const list = readRank(id);
+  const at = Date.now();
+  const found = list.some((entry) => entry.name === name);
+  const next = found
+    ? list.map((entry) => (entry.name === name ? { ...entry, score: Math.max(entry.score, value), at } : entry))
+    : [...list, { name, score: value, at }];
+  next.sort((a, b) => b.score - a.score);
+  const top = next.slice(0, RANK_LIMIT);
+  try {
+    const raw = localStorage.getItem(RANK_KEY);
+    const parsed = raw ? (JSON.parse(raw) as Record<string, RankEntry[]>) : {};
+    parsed[id] = top;
+    localStorage.setItem(RANK_KEY, JSON.stringify(parsed));
+  } catch {
+    /* 저장 실패는 무시 */
+  }
+  return top;
+}
 
 export function readBest(id: GameId): number {
   if (typeof window === "undefined") return 0;
@@ -52,6 +109,7 @@ export function saveBest(id: GameId, score: number): number {
     const best = Math.max(Number(parsed?.[id]) || 0, Math.round(score));
     parsed[id] = best;
     localStorage.setItem(BEST_KEY, JSON.stringify(parsed));
+    saveRank(id, score);
     return best;
   } catch {
     return Math.round(score);

@@ -1360,6 +1360,45 @@ button {
   margin: 0 0 10px;
 }
 
+.mg-rank {
+  margin: 0 0 10px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--mt-border);
+  background: rgba(47, 111, 237, 0.05);
+}
+
+.mg-rank-head {
+  font-size: 12px;
+  font-weight: 800;
+  margin-bottom: 6px;
+}
+
+.mg-rank-list {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 12px;
+}
+
+.mg-rank-list li {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.mg-rank-list b {
+  color: var(--mt-accent);
+}
+
+.mg-rank-empty {
+  margin: 0;
+  font-size: 12px;
+  color: #6b7a92;
+}
+
 .mg-stage {
   display: flex;
   flex-direction: column;
