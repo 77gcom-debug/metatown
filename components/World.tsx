@@ -16,12 +16,13 @@ import {
 import { drawFloorScene, drawConferenceChairs } from "@/lib/floorDraw";
 import { getTheme, type Theme } from "@/lib/themes";
 import { GAMES, readBest, type GameId } from "@/lib/games";
-import { isOwner, updateServer, type ServerInfo } from "@/lib/servers";
+import { isOwner, getDeviceId, updateServer, type ServerInfo } from "@/lib/servers";
 import ThemePicker from "./ThemePicker";
 import GameHub from "./games/GameHub";
 import MafiaGame from "./MafiaGame";
-import KakaoLogin from "./KakaoLogin";
-import { consumeKakaoRedirect, readKakaoUser, type KakaoUser } from "@/lib/auth";
+import NicknameLogin from "./NicknameLogin";
+import { consumeKakaoRedirect, loginAsGuest, readKakaoUser, type KakaoUser } from "@/lib/auth";
+import { connectWorldNet, type NetChatMessage, type NetPlayerState, type WorldNet } from "@/lib/realtime";
 import {
   cloudAddGuest,
   cloudBumpChat,
@@ -148,6 +149,8 @@ export default function World({ server }: { server: ServerInfo }) {
   const [profile, setProfile] = useState<Profile | null>(null);
   const [kakaoUser, setKakaoUser] = useState<KakaoUser | null>(null);
   const [authReady, setAuthReady] = useState(false);
+  const [netOnline, setNetOnline] = useState(false);
+  const [netCount, setNetCount] = useState(0);
   const [setupOpen, setSetupOpen] = useState(false);
   const [draftName, setDraftName] = useState("");
   const [draftLook, setDraftLook] = useState<Look>(DEFAULT_LOOK);
@@ -311,6 +314,12 @@ export default function World({ server }: { server: ServerInfo }) {
   const seqRef = useRef(0);
   const botsRef = useRef<Bot[] | null>(null);
   if (!botsRef.current) botsRef.current = createBots();
+  // 실시간 접속 — 다른 사람 캐릭터(원격)와 채널 연결 상태를 보관한다.
+  const netRef = useRef<WorldNet | null>(null);
+  const remoteRef = useRef<
+    Map<string, { state: NetPlayerState; x: number; y: number; bubbleUntil: number; seenAt: number }>
+  >(new Map());
+  const lastNetTrackRef = useRef(0);
 
   // 마피아 참가 후보 = 나 + 원래 맵의 실제 봇 캐릭터들 (참가 시 같은 맵 캐릭터에 표시/정지 적용)
   const mafiaRoster = useMemo(
@@ -736,6 +745,49 @@ export default function World({ server }: { server: ServerInfo }) {
     setSetupOpen(true);
   }, []);
 
+  // 실시간 접속 채널 — 서버 단위로 위치/채팅을 주고받는다. (Supabase 없으면 null → NPC만)
+  useEffect(() => {
+    const net = connectWorldNet({
+      serverId: server.id,
+      userId: kakaoUser?.id ?? "guest",
+      onPlayer: (player) => {
+        const map = remoteRef.current;
+        const prev = map.get(player.id);
+        const bubbleUntil =
+          prev && prev.state.bubble !== player.bubble ? performance.now() + 4000 : prev?.bubbleUntil ?? 0;
+        map.set(player.id, {
+          state: player,
+          x: prev?.x ?? player.x,
+          y: prev?.y ?? player.y,
+          bubbleUntil,
+          seenAt: performance.now(),
+        });
+        setNetCount((count) => (count === map.size ? count : map.size));
+      },
+      onChat: (message: NetChatMessage) => {
+        seqRef.current += 1;
+        setChat((prev) => [
+          ...prev.slice(-5),
+          { id: `net-${seqRef.current}`, name: message.name, color: message.color, text: message.text },
+        ]);
+        const remote = remoteRef.current.get(message.id);
+        if (remote) {
+          remote.state.bubble = message.text;
+          remote.bubbleUntil = performance.now() + 4200;
+        }
+      },
+      onStatus: (online) => setNetOnline(online),
+    });
+    netRef.current = net;
+    return () => {
+      net?.close();
+      netRef.current = null;
+      remoteRef.current.clear();
+      setNetCount(0);
+      setNetOnline(false);
+    };
+  }, [server.id, kakaoUser?.id]);
+
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       const tag = (event.target as HTMLElement | null)?.tagName;
@@ -969,6 +1021,34 @@ export default function World({ server }: { server: ServerInfo }) {
           bot.bubble = BOT_LINES[Math.floor(Math.random() * BOT_LINES.length)];
           bot.bubbleUntil = now + 4200;
         }
+      }
+
+      // 실시간 접속 — 내 위치를 주기적으로 알리고, 원격 캐릭터 위치를 보간·만료 처리한다.
+      const net = netRef.current;
+      if (net) {
+        const meNow = profileRef.current;
+        if (meNow && now - lastNetTrackRef.current > 500) {
+          lastNetTrackRef.current = now;
+          const bubble = selfBubbleRef.current.until > now ? selfBubbleRef.current.text : "";
+          net.sendState({
+            name: meNow.name,
+            floorId: floor.id,
+            x: player.x,
+            y: player.y,
+            look: meNow.look,
+            bubble,
+          });
+        }
+        let dropped = false;
+        for (const [id, entry] of remoteRef.current) {
+          entry.x += (entry.state.x - entry.x) * Math.min(1, dt * 12);
+          entry.y += (entry.state.y - entry.y) * Math.min(1, dt * 12);
+          if (now - entry.seenAt > 6000) {
+            remoteRef.current.delete(id);
+            dropped = true;
+          }
+        }
+        if (dropped) setNetCount(remoteRef.current.size);
       }
 
       // 옥상 풋살 — 코트에 2명 이상 모이면 활성화. 골·코너킥·골킥·스로인·경합 기절 처리.
@@ -1327,6 +1407,20 @@ export default function World({ server }: { server: ServerInfo }) {
         bubble: bot.bubble,
         bubbleUntil: bot.bubbleUntil,
       }));
+      // 실제 접속자 — 같은 층에 있는 원격 캐릭터를 봇과 함께 그린다.
+      for (const entry of remoteRef.current.values()) {
+        if (entry.state.floorId !== floor.id) continue;
+        entities.push({
+          id: entry.state.id,
+          x: entry.x,
+          y: entry.y,
+          look: normalizeLook(entry.state.look),
+          name: entry.state.name,
+          self: false,
+          bubble: entry.state.bubble ?? "",
+          bubbleUntil: entry.bubbleUntil,
+        });
+      }
       const me = profileRef.current;
       entities.push({
         id: "self",
@@ -1516,7 +1610,11 @@ export default function World({ server }: { server: ServerInfo }) {
     bumpRank(kakaoUser?.id ?? "guest", me.name);
     setDraft("");
     selfBubbleRef.current = { text, until: performance.now() + 4000 };
+    // 실제 접속자가 있으면 채팅을 실시간으로 전송한다.
+    netRef.current?.sendChat({ name: me.name, color: me.look.top, text });
 
+    // 실시간 접속 중에는 NPC 자동응답을 생략한다.
+    if (netRef.current) return;
     setTimeout(() => {
       const bots = botsRef.current ?? [];
       if (bots.length === 0) return;
@@ -1604,7 +1702,8 @@ export default function World({ server }: { server: ServerInfo }) {
   } as React.CSSProperties;
 
   if (!authReady) return <div className="mt-root" />;
-  if (!kakaoUser) return <KakaoLogin />;
+  if (!kakaoUser)
+    return <NicknameLogin onLogin={(nickname) => setKakaoUser(loginAsGuest(nickname, getDeviceId()))} />;
 
   return (
     <div className="mt-root" style={themeStyle}>
@@ -1659,9 +1758,9 @@ export default function World({ server }: { server: ServerInfo }) {
       </div>
 
       <div className="mt-top-right">
-        <div className="mt-pill">
-          <span className="mt-dot" />
-          재실 {BOT_NAMES.length + 1}명
+        <div className="mt-pill" title={netOnline ? "실시간 접속 중" : "Supabase 미연결 — NPC만 표시됩니다"}>
+          <span className={netOnline ? "mt-dot" : "mt-dot mt-dot-off"} />
+          접속 {netCount + 1}명{netOnline ? "" : " · 오프라인"}
         </div>
         {owner && (
           <button

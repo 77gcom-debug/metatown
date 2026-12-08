@@ -42,6 +42,17 @@ export function clearKakaoUser() {
   }
 }
 
+/** 닉네임만으로 입장하는 게스트 세션을 만든다. (id는 기기 식별자) */
+export function loginAsGuest(nickname: string, id: string): KakaoUser {
+  const user: KakaoUser = {
+    id,
+    nickname: nickname.trim().slice(0, 10) || "게스트",
+    provider: "demo",
+  };
+  saveKakaoUser(user);
+  return user;
+}
+
 /**
  * 카카오 콜백 쿼리(?kakao=ok|demo|error&name=...&id=...)를 처리하고 주소를 정리한다.
  * 로그인 성공 시 사용자 정보를 저장해 반환한다.

@@ -6,6 +6,7 @@ import { getTheme, type Theme } from "@/lib/themes";
 import {
   createServer,
   deleteServer,
+  getDeviceId,
   isOwner,
   loadServers,
   readProfileName,
@@ -13,9 +14,10 @@ import {
   type ServerInfo,
 } from "@/lib/servers";
 import ThemePicker from "./ThemePicker";
-import KakaoLogin from "./KakaoLogin";
-import { clearKakaoUser, consumeKakaoRedirect, type KakaoUser } from "@/lib/auth";
+import NicknameLogin from "./NicknameLogin";
+import { clearKakaoUser, consumeKakaoRedirect, loginAsGuest, type KakaoUser } from "@/lib/auth";
 import { cloudUpsertMember } from "@/lib/cloud";
+import { isCloud } from "@/lib/supabase";
 
 export default function ServerLobby() {
   const router = useRouter();
@@ -88,7 +90,18 @@ export default function ServerLobby() {
   const locked = (theme: Theme) => showToast(`${theme.label} 테마는 유료 상품으로 준비 중입니다`);
 
   if (!authReady) return <div className="mt-lobby" />;
-  if (!user) return <KakaoLogin error={loginError} />;
+  if (!user)
+    return (
+      <NicknameLogin
+        error={loginError}
+        onLogin={(nickname) => {
+          const guest = loginAsGuest(nickname, getDeviceId());
+          setUser(guest);
+          setOwner(nickname);
+          void cloudUpsertMember(guest);
+        }}
+      />
+    );
 
   return (
     <div className="mt-lobby">
@@ -101,9 +114,12 @@ export default function ServerLobby() {
           </div>
         </div>
         <div className="mt-top-actions">
+          <div className="mt-pill" title={isCloud ? "Supabase에 연결되어 모두가 같은 서버 목록을 봅니다" : "Supabase 환경변수가 없어 이 기기에만 저장됩니다"}>
+            {isCloud ? "☁️ 클라우드 공유" : "💾 이 기기 저장"}
+          </div>
           <div className="mt-pill">
             <span className="mt-dot" />
-            {user.provider === "demo" ? "데모 로그인" : "카카오"} · {user.nickname}
+            {user.provider === "demo" ? "게스트" : "카카오"} · {user.nickname}
           </div>
           <button className="mt-btn mt-btn-ghost" onClick={handleLogout}>
             로그아웃
