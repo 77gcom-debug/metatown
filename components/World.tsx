@@ -13,14 +13,14 @@ import {
 } from "@/lib/building";
 import { drawFloorScene, drawConferenceChairs } from "@/lib/floorDraw";
 import { getTheme, type Theme } from "@/lib/themes";
-import { GAMES, readBest, type GameId } from "@/lib/games";
+import { GAMES, multiSpot, readBest, type GameId } from "@/lib/games";
 import { isOwner, getDeviceId, updateServer, type ServerInfo } from "@/lib/servers";
 import ThemePicker from "./ThemePicker";
 import GameHub from "./games/GameHub";
 import MafiaGame from "./MafiaGame";
 import NicknameLogin from "./NicknameLogin";
 import { consumeKakaoRedirect, loginAsGuest, readKakaoUser, type KakaoUser } from "@/lib/auth";
-import { connectWorldNet, type NetPlayerState, type NetStatus, type WorldNet } from "@/lib/realtime";
+import { connectWorldNet, type InviteNotice, type NetPlayerState, type NetStatus, type WorldNet } from "@/lib/realtime";
 import {
   cloudAddGuest,
   cloudDeskNotes,
@@ -220,6 +220,17 @@ export default function World({ server }: { server: ServerInfo }) {
   const [netStatus, setNetStatus] = useState("");
   const [members, setMembers] = useState<{ id: string; name: string }[]>([]);
   const [netCount, setNetCount] = useState(0);
+  // 탭 고유 id — 초대·대전에서 나를 구분한다. (연결 채널과 같은 값)
+  const myNetId = useMemo(() => tabNetKey(), []);
+  const myName = profile?.name ?? kakaoUser?.nickname ?? "게스트";
+  // 전체 공지 초대 — 방장을 포함한 참가자 목록과 함께 보관한다.
+  const [invites, setInvites] = useState<(InviteNotice & { joined: string[] })[]>([]);
+  const invitesMapRef = useRef<Map<string, InviteNotice & { joined: string[] }>>(new Map());
+  const hostRoomRef = useRef<string | null>(null);
+  // 대전 진행 중인 방 — 같은 방 참가자 점수를 공유한다.
+  const [duelRoom, setDuelRoom] = useState<string | null>(null);
+  const duelRoomRef = useRef<string | null>(null);
+  const [duelOpponents, setDuelOpponents] = useState<Record<string, { name: string; score: number; done: boolean }>>({});
   // 이름에 '나무'가 들어온 사람이 있으면 공원 가운데 나무만 숨긴다.
   const hideBossTree = useMemo(() => {
     const names = [profile?.name ?? "", ...members.map((member) => member.name)];
@@ -504,6 +515,110 @@ export default function World({ server }: { server: ServerInfo }) {
     [showToast]
   );
 
+  const upsertInvite = useCallback((invite: InviteNotice & { joined: string[] }) => {
+    invitesMapRef.current.set(invite.roomId, invite);
+    setInvites(Array.from(invitesMapRef.current.values()));
+  }, []);
+
+  const removeInvite = useCallback((roomId: string) => {
+    if (!invitesMapRef.current.delete(roomId)) return;
+    setInvites(Array.from(invitesMapRef.current.values()));
+  }, []);
+
+  // 2인 이상 게임 시작 — 전체 공지로 참가자를 모집한다.
+  const sendGameInvite = useCallback(
+    (id: string) => {
+      const spot = multiSpot(id);
+      const net = netRef.current;
+      if (!spot || !net) return;
+      // 이전 모집이 열려 있으면 먼저 닫는다.
+      if (hostRoomRef.current) {
+        net.cancelInvite(hostRoomRef.current, "closed");
+        removeInvite(hostRoomRef.current);
+        hostRoomRef.current = null;
+      }
+      const roomId = `${spot.id}-${myNetId}-${Date.now().toString(36)}`;
+      const invite: InviteNotice = {
+        roomId,
+        gameId: spot.id,
+        hostId: myNetId,
+        hostName: myName,
+        capacity: spot.capacity,
+        floorId: spot.floorId,
+        x: spot.x,
+        y: spot.y,
+        expiresAt: Date.now() + 45000,
+      };
+      hostRoomRef.current = roomId;
+      upsertInvite({ ...invite, joined: [myNetId] });
+      net.sendInvite(invite);
+      duelRoomRef.current = roomId;
+      setDuelRoom(roomId);
+      setDuelOpponents({});
+      showToast(`📢 전체 공지 — ${spot.name} 참가자 모집 (${spot.capacity}명)`);
+    },
+    [myName, myNetId, removeInvite, showToast, upsertInvite]
+  );
+
+  // 전체 공지의 '참가'를 누르면 경기 장소로 순간이동하고 게임을 연다.
+  const joinInvite = useCallback(
+    (roomId: string) => {
+      const room = invitesMapRef.current.get(roomId);
+      if (!room) return;
+      const spot = multiSpot(room.gameId);
+      if (!spot) {
+        removeInvite(roomId);
+        return;
+      }
+      // 이미 정원이 찼으면 참가를 취소한다.
+      if (room.joined.length >= room.capacity) {
+        removeInvite(roomId);
+        showToast("정원이 다 찼습니다 — 참가가 취소되었습니다");
+        return;
+      }
+      netRef.current?.sendJoin(roomId, myName);
+      removeInvite(roomId);
+      enterFloor(spot.floorId as FloorId, "spawn", { x: spot.x, y: spot.y });
+      if (spot.id === "futsal") {
+        const fs = futsalRef.current;
+        fs.created = true;
+        fs.restart = null;
+        ballRef.current = { x: 11.5, y: 10, vx: 0, vy: 0 };
+        ballLastTouchRef.current = null;
+      }
+      duelRoomRef.current = roomId;
+      setDuelRoom(roomId);
+      setDuelOpponents({});
+      if (spot.id === "mafia") {
+        setMafiaMounted(true);
+        setMafiaMinimized(false);
+      } else if (spot.id === "futsal") {
+        // 풋살은 옥상 코트에서 바로 뛰는 경기 — 모달을 열지 않는다.
+        showToast("⚽ 옥상 풋살 코트로 순간이동했습니다");
+        return;
+      } else {
+        setGameStart(spot.id as GameId);
+        setGameOpen(true);
+      }
+      showToast(`📢 ${spot.name} 참가 — ${spot.floorId === "roof" ? "옥상" : spot.floorId === "lobby" ? "1F 로비" : "4F 게임존"}으로 순간이동했습니다`);
+    },
+    [enterFloor, myName, removeInvite, showToast]
+  );
+
+  // 게임/마피아 창을 닫으면 내가 연 모집도 함께 닫는다.
+  const closeGames = useCallback(() => {
+    setGameOpen(false);
+    setGameStart(null);
+    duelRoomRef.current = null;
+    setDuelRoom(null);
+    setDuelOpponents({});
+    if (hostRoomRef.current) {
+      netRef.current?.cancelInvite(hostRoomRef.current, "closed");
+      removeInvite(hostRoomRef.current);
+      hostRoomRef.current = null;
+    }
+  }, [removeInvite]);
+
   const handleTrigger = useCallback(
     (trigger: Trigger) => {
       if (trigger.type === "game") setActiveGame(trigger.game);
@@ -537,6 +652,8 @@ export default function World({ server }: { server: ServerInfo }) {
         ballRef.current = { x: 11.5, y: 10, vx: 0, vy: 0 };
         ballLastTouchRef.current = null;
         showToast(`${trigger.label ?? "포탈"} 입장 — 코트에 2명 이상 모이면 경기가 시작됩니다`);
+        // 옥상 풋살도 전체 공지로 참가자를 모집한다.
+        sendGameInvite("futsal");
       }
       else if (trigger.type === "mailbox") {
         let notes: MailNote[] = [];
@@ -552,7 +669,7 @@ export default function World({ server }: { server: ServerInfo }) {
       }
       else enterFloor(trigger.target, "enter", trigger.at);
     },
-    [enterFloor, floorId, showToast]
+    [enterFloor, floorId, sendGameInvite, showToast]
   );
 
   const hintForTrigger = (trigger: Trigger) => {
@@ -868,6 +985,33 @@ export default function World({ server }: { server: ServerInfo }) {
         setNetStatus(status ?? "");
         if (online) sendPresence(awayRef.current?.status ?? "");
       },
+      onInvite: (invite) => {
+        if (invite.hostId === myNetId) return;
+        upsertInvite({ ...invite, joined: [invite.hostId] });
+      },
+      onInviteJoin: (join) => {
+        const room = invitesMapRef.current.get(join.roomId);
+        if (!room) return;
+        if (!room.joined.includes(join.id)) room.joined = [...room.joined, join.id];
+        upsertInvite({ ...room });
+        // 내가 방장이면 정원이 찼는지 확인하고 모집을 닫는다.
+        if (room.hostId === myNetId && room.joined.length >= room.capacity) {
+          netRef.current?.cancelInvite(room.roomId, "full");
+          removeInvite(room.roomId);
+          if (hostRoomRef.current === room.roomId) hostRoomRef.current = null;
+          showToast("정원이 모두 차서 참가 모집을 취소했습니다");
+        }
+      },
+      onInviteCancel: (roomId) => {
+        removeInvite(roomId);
+      },
+      onDuel: (score) => {
+        if (score.id === myNetId || score.roomId !== duelRoomRef.current) return;
+        setDuelOpponents((prev) => ({
+          ...prev,
+          [score.id]: { name: score.name, score: score.score, done: score.done },
+        }));
+      },
     });
     netRef.current = net;
     return () => {
@@ -875,11 +1019,33 @@ export default function World({ server }: { server: ServerInfo }) {
       net?.close();
       netRef.current = null;
       remoteRef.current.clear();
+      invitesMapRef.current.clear();
+      hostRoomRef.current = null;
+      setInvites([]);
       setMembers([]);
       setNetCount(0);
       setNetOnline(false);
     };
-  }, [server.id, sendPresence]);
+  }, [server.id, sendPresence, myNetId, upsertInvite, removeInvite, showToast]);
+
+  // 초대는 45초 뒤 자동으로 닫힌다.
+  useEffect(() => {
+    const timer = setInterval(() => {
+      const now = Date.now();
+      let changed = false;
+      for (const [roomId, invite] of Array.from(invitesMapRef.current.entries())) {
+        if (invite.expiresAt > now) continue;
+        invitesMapRef.current.delete(roomId);
+        changed = true;
+        if (invite.hostId === myNetId) {
+          netRef.current?.cancelInvite(roomId, "closed");
+          if (hostRoomRef.current === roomId) hostRoomRef.current = null;
+        }
+      }
+      if (changed) setInvites(Array.from(invitesMapRef.current.values()));
+    }, 3000);
+    return () => clearInterval(timer);
+  }, [myNetId]);
 
   // 창을 벗어나면 '다른일 하는중', 30초 이상 유지되면 '자리비움'으로 표시한다.
   useEffect(() => {
@@ -1989,6 +2155,7 @@ export default function World({ server }: { server: ServerInfo }) {
           onClick={() => {
             setMafiaMounted(true);
             setMafiaMinimized(false);
+            sendGameInvite("mafia");
           }}
         >
           마피아
@@ -1999,6 +2166,35 @@ export default function World({ server }: { server: ServerInfo }) {
       </div>
 
       {toast && <div className="mt-toast">{toast}</div>}
+
+      {invites.some((invite) => invite.hostId !== myNetId) && (
+        <div className="mt-invites">
+          {invites
+            .filter((invite) => invite.hostId !== myNetId)
+            .map((invite) => {
+              const spot = multiSpot(invite.gameId);
+              const full = invite.joined.length >= invite.capacity;
+              return (
+                <div className="mt-invite" key={invite.roomId} data-full={full}>
+                  <span className="mt-invite-text">
+                    <b>
+                      {spot?.emoji ?? "🎮"} {spot?.name ?? invite.gameId} 초대
+                    </b>
+                    <span>
+                      {invite.hostName} 님 · {invite.joined.length}/{invite.capacity}명
+                    </span>
+                  </span>
+                  <button className="mt-btn mt-btn-accent" disabled={full} onClick={() => joinInvite(invite.roomId)}>
+                    {full ? "마감" : "참가"}
+                  </button>
+                  <button className="mt-invite-close" onClick={() => removeInvite(invite.roomId)} aria-label="닫기">
+                    ×
+                  </button>
+                </div>
+              );
+            })}
+        </div>
+      )}
 
       <div className="mt-hint">{hint}</div>
 
@@ -2031,6 +2227,7 @@ export default function World({ server }: { server: ServerInfo }) {
             setActiveGame(null);
             setGameStart(game);
             setGameOpen(true);
+            if (multiSpot(game)) sendGameInvite(game);
           }}
         />
       )}
@@ -2046,6 +2243,7 @@ export default function World({ server }: { server: ServerInfo }) {
             mafiaRunningRef.current = false;
             mafiaIdsRef.current = new Set();
             setMafiaRunning(false);
+            closeGames();
           }}
           onStatus={(running, ids) => {
             mafiaRunningRef.current = running;
@@ -2218,10 +2416,19 @@ export default function World({ server }: { server: ServerInfo }) {
         <GameHub
           key={gameStart ?? "hub"}
           initialGame={gameStart}
-          onClose={() => {
-            setGameOpen(false);
-            setGameStart(null);
+          roomId={duelRoom}
+          myName={myName}
+          opponents={duelOpponents}
+          onScore={(score, done) => {
+            const roomId = duelRoomRef.current;
+            if (!roomId) return;
+            netRef.current?.sendDuel({ roomId, id: myNetId, name: myName, score, done, at: Date.now() });
           }}
+          onOpenGame={(id) => {
+            // 풋살은 옥상 포탈에서 모집한다 — 여기서는 중복 공지를 막는다.
+            if (id !== "futsal" && multiSpot(id)) sendGameInvite(id);
+          }}
+          onClose={closeGames}
         />
       )}
 

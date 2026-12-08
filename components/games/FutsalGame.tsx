@@ -9,8 +9,10 @@ const KICKS = 10;
 
 type Phase = "aim" | "shoot" | "wait" | "done";
 
-export default function FutsalGame() {
+export default function FutsalGame({ onScore }: { onScore?: (score: number, done: boolean) => void }) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const onScoreRef = useRef(onScore);
+  onScoreRef.current = onScore;
   const aimRef = useRef(0);
   const keeperRef = useRef(0);
   const phaseRef = useRef<Phase>("aim");
@@ -67,6 +69,7 @@ export default function FutsalGame() {
         setGoals(goalsRef.current);
         setKicks(kicksRef.current);
         setMessage(goal ? "골입니다!" : "막혔습니다!");
+        onScoreRef.current?.(goalsRef.current, false);
       }
 
       if (phaseRef.current === "wait" && time >= waitUntil) {
@@ -75,6 +78,7 @@ export default function FutsalGame() {
           setDone(true);
           setBest(saveBest("futsal", goalsRef.current));
           setMessage(`종료! ${goalsRef.current}골`);
+          onScoreRef.current?.(goalsRef.current, true);
         } else {
           phaseRef.current = "aim";
           aimRef.current = 0;

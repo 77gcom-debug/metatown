@@ -26,10 +26,46 @@ export type NetPos = {
   status: NetStatus;
 };
 
+/** 전체 공지 초대 — 2인 이상 미니게임을 시작할 때 모든 화면에 띄운다. */
+export type InviteNotice = {
+  roomId: string;
+  /** GameId 또는 "mafia" */
+  gameId: string;
+  hostId: string;
+  hostName: string;
+  /** 방장을 포함한 정원 */
+  capacity: number;
+  floorId: string;
+  /** 참가자가 순간이동할 좌표 */
+  x: number;
+  y: number;
+  expiresAt: number;
+};
+
+export type InviteJoin = { roomId: string; id: string; name: string };
+
+/** 대전 동기화 — 같은 방 참가자끼리 현재 점수를 공유한다. */
+export type DuelScore = {
+  roomId: string;
+  id: string;
+  name: string;
+  score: number;
+  done: boolean;
+  at: number;
+};
+
 export type WorldNet = {
   /** 내 상태를 갱신한다. 위치는 broadcast, 신원은 9초에 한 번 Presence로 나간다. */
   update: (state: Omit<NetPlayerState, "id">) => void;
   sendWave: () => void;
+  /** 전체 공지 초대를 띄운다. */
+  sendInvite: (invite: InviteNotice) => void;
+  /** 모집을 닫는다. (정원 마감·게임 종료) */
+  cancelInvite: (roomId: string, reason?: "full" | "closed") => void;
+  /** 초대에 참가했음을 알린다. */
+  sendJoin: (roomId: string, name: string) => void;
+  /** 같은 방 참가자에게 내 점수를 보낸다. */
+  sendDuel: (score: DuelScore) => void;
   /** 창을 닫을 때 즉시 접속 해제한다. */
   leave: () => void;
   close: () => void;
@@ -46,6 +82,10 @@ export function connectWorldNet(options: {
   onPos: (pos: NetPos) => void;
   onWave: (id: string) => void;
   onStatus?: (online: boolean, status?: string) => void;
+  onInvite?: (invite: InviteNotice) => void;
+  onInviteJoin?: (join: InviteJoin) => void;
+  onInviteCancel?: (roomId: string, reason: string) => void;
+  onDuel?: (score: DuelScore) => void;
 }): WorldNet | null {
   if (!supabase) {
     options.onStatus?.(false, "NO_CLIENT");
@@ -92,6 +132,26 @@ export function connectWorldNet(options: {
       if (!payload?.id || payload.id === options.userId) return;
       options.onWave(payload.id);
     })
+    .on("broadcast", { event: "invite" }, (message) => {
+      const payload = message?.payload as InviteNotice | undefined;
+      if (!payload?.roomId || payload.hostId === options.userId) return;
+      options.onInvite?.(payload);
+    })
+    .on("broadcast", { event: "invite-join" }, (message) => {
+      const payload = message?.payload as InviteJoin | undefined;
+      if (!payload?.roomId || payload.id === options.userId) return;
+      options.onInviteJoin?.(payload);
+    })
+    .on("broadcast", { event: "invite-cancel" }, (message) => {
+      const payload = message?.payload as { roomId?: string; reason?: string } | undefined;
+      if (!payload?.roomId) return;
+      options.onInviteCancel?.(payload.roomId, payload.reason ?? "");
+    })
+    .on("broadcast", { event: "duel" }, (message) => {
+      const payload = message?.payload as DuelScore | undefined;
+      if (!payload?.roomId || payload.id === options.userId) return;
+      options.onDuel?.(payload);
+    })
     .subscribe((status) => {
       if (closed) return;
       connected = status === "SUBSCRIBED";
@@ -120,6 +180,22 @@ export function connectWorldNet(options: {
     sendWave: () => {
       if (!connected || closed) return;
       void channel.send({ type: "broadcast", event: "wave", payload: { id: options.userId } });
+    },
+    sendInvite: (invite) => {
+      if (!connected || closed) return;
+      void channel.send({ type: "broadcast", event: "invite", payload: invite });
+    },
+    cancelInvite: (roomId, reason = "closed") => {
+      if (!connected || closed) return;
+      void channel.send({ type: "broadcast", event: "invite-cancel", payload: { roomId, reason } });
+    },
+    sendJoin: (roomId, name) => {
+      if (!connected || closed) return;
+      void channel.send({ type: "broadcast", event: "invite-join", payload: { roomId, id: options.userId, name } });
+    },
+    sendDuel: (score) => {
+      if (!connected || closed) return;
+      void channel.send({ type: "broadcast", event: "duel", payload: { ...score, id: options.userId } });
     },
     leave: () => {
       if (!connected || closed) return;

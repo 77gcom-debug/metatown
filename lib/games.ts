@@ -31,6 +31,34 @@ export const GAMES: GameMeta[] = [
   { id: "storeHeist", name: "물건 훔치기", emoji: "🛒", desc: "편의점 물건을 10초 안에 훔치세요", hint: "물건을 집은 뒤 10초 안에 ← → 를 번갈아 100번", accent: "#0891b2" },
 ];
 
+/** 2인 이상이 함께하는 게임 — 시작 시 전체 공지로 참가자를 모은다. */
+export type MultiGameId = GameId | "mafia";
+
+export type MultiSpot = {
+  id: MultiGameId;
+  name: string;
+  emoji: string;
+  /** 방장을 포함한 정원 */
+  capacity: number;
+  floorId: string;
+  /** 참가자가 순간이동할 좌표 */
+  x: number;
+  y: number;
+};
+
+export const MULTI_GAMES: MultiSpot[] = [
+  { id: "futsal", name: "풋살", emoji: "⚽", capacity: 2, floorId: "roof", x: 11.5, y: 10 },
+  { id: "tt", name: "탁구", emoji: "🏓", capacity: 2, floorId: "games", x: 6, y: 8.8 },
+  { id: "badminton", name: "배드민턴", emoji: "🏸", capacity: 2, floorId: "games", x: 17, y: 17.8 },
+  { id: "billiards", name: "당구", emoji: "🎱", capacity: 2, floorId: "games", x: 6, y: 17.8 },
+  { id: "mafia", name: "마피아", emoji: "🕵️", capacity: 8, floorId: "lobby", x: 20, y: 23 },
+];
+
+/** 2인 이상 게임이면 순간이동 정보를 돌려준다. */
+export function multiSpot(id: string): MultiSpot | null {
+  return MULTI_GAMES.find((game) => game.id === id) ?? null;
+}
+
 const BEST_KEY = "metatown:game-best:v1";
 const RANK_KEY = "metatown:game-rank:v1";
 const RANK_LIMIT = 5;

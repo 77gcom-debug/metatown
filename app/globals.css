@@ -1399,6 +1399,106 @@ button {
   color: #6b7a92;
 }
 
+/* 전체 공지 초대 배너 — 2인 이상 미니게임 참가 모집 */
+.mt-invites {
+  position: absolute;
+  top: 16px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  z-index: 56;
+  max-width: 92vw;
+}
+
+.mt-invite {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px 8px 14px;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.96);
+  border: 1px solid rgba(47, 111, 237, 0.5);
+  box-shadow: 0 12px 30px rgba(31, 58, 110, 0.22);
+  animation: mt-fade 0.2s ease;
+}
+
+.mt-invite[data-full="true"] {
+  border-color: rgba(107, 122, 146, 0.45);
+  opacity: 0.75;
+}
+
+.mt-invite-text {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  font-size: 12px;
+  color: #14315f;
+  white-space: nowrap;
+}
+
+.mt-invite-text span {
+  font-size: 11px;
+  color: #6b7a92;
+}
+
+.mt-invite-close {
+  border: none;
+  background: none;
+  padding: 2px 6px;
+  font-size: 16px;
+  line-height: 1;
+  color: #8ea0bb;
+  cursor: pointer;
+}
+
+/* 대전 점수 동기화 패널 */
+.mg-duel {
+  margin: 0 0 10px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid rgba(220, 38, 38, 0.28);
+  background: rgba(220, 38, 38, 0.06);
+}
+
+.mg-duel-head {
+  font-size: 12px;
+  font-weight: 800;
+  margin-bottom: 6px;
+  color: #b91c1c;
+}
+
+.mg-duel-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 12px;
+  padding: 2px 0;
+  color: #14315f;
+}
+
+.mg-duel-row[data-me] {
+  font-weight: 800;
+}
+
+.mg-duel-row[data-done="true"] b {
+  color: #16a34a;
+}
+
+.mg-duel-empty {
+  margin: 2px 0 0;
+  font-size: 11px;
+  color: #6b7a92;
+}
+
+.mg-duel-result {
+  margin-top: 6px;
+  font-size: 13px;
+  font-weight: 900;
+  text-align: center;
+}
+
 .mg-stage {
   display: flex;
   flex-direction: column;

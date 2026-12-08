@@ -28,8 +28,10 @@ const KIND_LABEL: Record<Kind, string> = {
 const freshBall = (): Ball => ({ x: 0, z: 0.04, h: 0.16, vx: 0, vz: 0, vh: 0, spin: 0, side: 0 });
 const clamp = (v: number, min: number, max: number) => Math.max(min, Math.min(max, v));
 
-export default function TableTennisGame() {
+export default function TableTennisGame({ onScore }: { onScore?: (score: number, done: boolean) => void }) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const onScoreRef = useRef(onScore);
+  onScoreRef.current = onScore;
   const ballRef = useRef<Ball>(freshBall());
   const paddleXRef = useRef(0);
   const paddleVelRef = useRef(0); // 채의 좌우 이동 속도(+오른쪽) — 타격 시 사이드 스핀이 된다
@@ -161,6 +163,7 @@ export default function TableTennisGame() {
     setMessage(reason);
     const total = next.me + next.ai;
     const over = (next.me >= 11 || next.ai >= 11) && Math.abs(next.me - next.ai) >= 2;
+    onScoreRef.current?.(next.me, over);
     clearTimer();
     timeoutRef.current = window.setTimeout(() => {
       if (over) {

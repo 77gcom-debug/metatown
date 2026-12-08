@@ -25,7 +25,9 @@ type Char = { x: number; z: number; jumpH: number; vh: number };
 const freshShuttle = (): Shuttle => ({ x: 0, z: 0.3, h: 0.2, vx: 0, vz: 0, vh: 0 });
 const clamp = (v: number, min: number, max: number) => Math.max(min, Math.min(max, v));
 
-export default function BadmintonGame() {
+export default function BadmintonGame({ onScore }: { onScore?: (score: number, done: boolean) => void }) {
+  const onScoreRef = useRef(onScore);
+  onScoreRef.current = onScore;
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const shuttleRef = useRef<Shuttle>(freshShuttle());
   const charRef = useRef<Char>({ x: 0, z: 0.3, jumpH: 0, vh: 0 });
@@ -143,6 +145,7 @@ export default function BadmintonGame() {
     setMessage(reason);
     const total = next.me + next.ai;
     const over = (next.me >= 11 || next.ai >= 11) && Math.abs(next.me - next.ai) >= 2;
+    onScoreRef.current?.(next.me, over);
     clearTimer();
     timeoutRef.current = window.setTimeout(() => {
       if (over) {

@@ -35,7 +35,9 @@ const freshShot = (): Shot => ({
 const fmtTime = (seconds: number) =>
   `${String(Math.floor(seconds / 60)).padStart(2, "0")}:${String(seconds % 60).padStart(2, "0")}`;
 
-export default function BilliardsGame() {
+export default function BilliardsGame({ onScore }: { onScore?: (score: number, done: boolean) => void }) {
+  const onScoreRef = useRef(onScore);
+  onScoreRef.current = onScore;
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const ballsRef = useRef<Ball[]>([]);
   const aimRef = useRef(-Math.PI / 4);
@@ -171,6 +173,7 @@ export default function BilliardsGame() {
             : `${list[idx].name} 4구 성공! 1점 🎯`
         );
         setBest(saveBest("billiards", list[idx].score));
+        onScoreRef.current?.(list[0]?.score ?? 0, true);
         phaseRef.current = "over";
         setPhase("over");
         return;
@@ -195,6 +198,7 @@ export default function BilliardsGame() {
         setMessage(`${detail} · ${list[next].name} 차례…`);
         scheduleBot(next);
       }
+      onScoreRef.current?.(list[0]?.score ?? 0, false);
     };
 
     const loop = (time: number) => {
