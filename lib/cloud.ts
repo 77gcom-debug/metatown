@@ -5,6 +5,7 @@ import type { KakaoUser } from "./auth";
 export type CloudGuest = { id: string; name: string; text: string; at: number; authorId?: string };
 export type CloudDeskNote = { text: string; date: string };
 export type CloudNotice = { title: string; body: string; updatedAt: number };
+export type CloudMailNote = { id: string; room: string; owner: string; from: string; text: string; at: number };
 
 type ServerRow = {
   id: string;
@@ -18,6 +19,7 @@ type GuestRow = { id: string; author_name: string; text: string; created_at: str
 type RankRow = { nickname: string; count: number };
 type DeskRow = { member_id: string; text: string; seat_date: string | null };
 type NoticeRow = { title: string; body: string; updated_at: string | null };
+type MailRow = { id: string; room: string; owner: string; author_name: string; text: string; created_at: string | null };
 
 const warn = (label: string, message: string) => console.warn(`[supabase] ${label}: ${message}`);
 const toMs = (iso: string | null) => (iso ? new Date(iso).getTime() : Date.now());
@@ -205,4 +207,49 @@ export async function cloudSaveNotice(serverId: string, title: string, body: str
     { onConflict: "server_id" }
   );
   if (error) warn("notice save", error.message);
+}
+
+export async function cloudListMailNotes(room: string): Promise<CloudMailNote[] | null> {
+  if (!supabase) return null;
+  const { data, error } = await supabase
+    .from("mailbox_notes")
+    .select("*")
+    .eq("room", room)
+    .order("created_at", { ascending: true })
+    .limit(50);
+  if (error) {
+    warn("mailbox list", error.message);
+    return null;
+  }
+  return (data as MailRow[]).map((row) => ({
+    id: row.id,
+    room: row.room,
+    owner: row.owner,
+    from: row.author_name,
+    text: row.text,
+    at: toMs(row.created_at),
+  }));
+}
+
+export async function cloudAddMailNote(note: CloudMailNote): Promise<boolean> {
+  if (!supabase) return false;
+  const { error } = await supabase.from("mailbox_notes").insert({
+    id: note.id,
+    room: note.room,
+    owner: note.owner,
+    author_name: note.from,
+    text: note.text,
+    created_at: new Date(note.at).toISOString(),
+  });
+  if (error) {
+    warn("mailbox insert", error.message);
+    return false;
+  }
+  return true;
+}
+
+export async function cloudDeleteMailNote(id: string) {
+  if (!supabase) return;
+  const { error } = await supabase.from("mailbox_notes").delete().eq("id", id);
+  if (error) warn("mailbox delete", error.message);
 }

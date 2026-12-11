@@ -68,10 +68,21 @@ export function findPath(
     cy: Math.max(0, Math.min(rows - 1, Math.floor(p.y))),
   });
 
+  // 통행 가능 여부를 칸 단위로 한 번만 계산해 둔다 — 경로 탐색/직선 판정에서 매번
+  // 벽 목록을 도는 비용을 없애 클릭 반응(INP)을 빠르게 유지한다.
+  const passGrid = new Uint8Array(cols * rows);
+  for (let cy = 0; cy < rows; cy += 1) {
+    for (let cx = 0; cx < cols; cx += 1) {
+      if (passable(cx, cy)) passGrid[cy * cols + cx] = 1;
+    }
+  }
+  const passableCell = (cx: number, cy: number) =>
+    cx >= 0 && cy >= 0 && cx < cols && cy < rows && passGrid[cy * cols + cx] === 1;
+
   /** 클릭 지점이 벽/가구 안이면 가장 가까운 이동 가능 칸을 찾는다. */
   const nearestCell = (p: PathPoint) => {
     const origin = cellOf(p);
-    if (passable(origin.cx, origin.cy)) return origin;
+    if (passableCell(origin.cx, origin.cy)) return origin;
     for (let r = 1; r <= 12; r += 1) {
       let best: { cx: number; cy: number } | null = null;
       let bestDist = Infinity;
@@ -80,7 +91,7 @@ export function findPath(
           if (Math.max(Math.abs(dx), Math.abs(dy)) !== r) continue;
           const cx = origin.cx + dx;
           const cy = origin.cy + dy;
-          if (!passable(cx, cy)) continue;
+          if (!passableCell(cx, cy)) continue;
           const d = Math.hypot(cx + 0.5 - p.x, cy + 0.5 - p.y);
           if (d < bestDist) {
             bestDist = d;
@@ -134,7 +145,10 @@ export function findPath(
       for (let i = 1; i < open.length; i += 1) {
         if (fScore[open[i]] < fScore[open[bestIndex]]) bestIndex = i;
       }
-      const current = open.splice(bestIndex, 1)[0];
+      const current = open[bestIndex];
+      // 배열 중간 삭제(splice) 대신 마지막 원소로 덮어써 비용을 줄인다.
+      open[bestIndex] = open[open.length - 1];
+      open.pop();
       if (current === goalKey) break;
       if (closed[current]) continue;
       closed[current] = 1;
@@ -143,9 +157,9 @@ export function findPath(
       for (const [dx, dy, cost] of dirs) {
         const nx = cx + dx;
         const ny = cy + dy;
-        if (!passable(nx, ny)) continue;
+        if (!passableCell(nx, ny)) continue;
         // 대각선 이동 시 모서리를 스치지 않도록 양옆 칸도 확인
-        if (dx !== 0 && dy !== 0 && (!passable(cx + dx, cy) || !passable(cx, cy + dy))) continue;
+        if (dx !== 0 && dy !== 0 && (!passableCell(cx + dx, cy) || !passableCell(cx, cy + dy))) continue;
         const nextKey = ny * cols + nx;
         if (closed[nextKey]) continue;
         const tentative = gScore[current] + cost;
@@ -188,7 +202,7 @@ export function findPath(
       const sx = a.x + (b.x - a.x) * t;
       const sy = a.y + (b.y - a.y) * t;
       if (blocked(sx, sy)) return false;
-      if (!walkable(world, sx, sy, withDesks)) return false;
+      if (!passableCell(Math.floor(sx), Math.floor(sy))) return false;
     }
     return true;
   };

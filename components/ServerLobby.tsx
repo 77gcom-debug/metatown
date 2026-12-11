@@ -42,6 +42,11 @@ export default function ServerLobby() {
     };
   }, []);
 
+  // '입장' 클릭 직후 바로 화면이 뜨도록 월드 라우트를 미리 받아둔다.
+  useEffect(() => {
+    for (const server of servers) router.prefetch(`/w/${server.id}`);
+  }, [router, servers]);
+
   const handleLogout = () => {
     clearKakaoUser();
     setUser(null);

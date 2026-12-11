@@ -50,6 +50,8 @@ button {
   height: 100%;
   display: block;
   cursor: crosshair;
+  /* 캔버스를 독립 레이어로 승격 — 위 UI와 리페인트가 서로 번쩍이지 않게 한다. */
+  transform: translateZ(0);
 }
 
 /* ── 상단 UI ─────────────────────────────── */
@@ -72,7 +74,6 @@ button {
   border-radius: 16px;
   background: var(--mt-panel);
   border: 1px solid var(--mt-border);
-  backdrop-filter: blur(10px);
   box-shadow: var(--mt-glow);
 }
 
@@ -117,7 +118,6 @@ button {
   border: 1px solid var(--mt-border);
   font-size: 12px;
   color: var(--mt-text);
-  backdrop-filter: blur(10px);
 }
 
 .mt-dot {
@@ -141,7 +141,6 @@ button {
   color: var(--mt-text);
   font-size: 12px;
   font-weight: 700;
-  backdrop-filter: blur(10px);
   transition: border-color 0.15s ease, transform 0.15s ease;
 }
 
@@ -170,7 +169,6 @@ button {
   color: var(--mt-muted);
   z-index: 10;
   white-space: nowrap;
-  backdrop-filter: blur(8px);
   box-shadow: var(--mt-glow);
 }
 
@@ -198,7 +196,6 @@ button {
   border: 1px solid rgba(31, 58, 110, 0.1);
   font-size: 12px;
   line-height: 1.45;
-  backdrop-filter: blur(6px);
   box-shadow: 0 4px 14px rgba(31, 58, 110, 0.06);
   animation: mt-fade 0.25s ease;
 }
@@ -239,7 +236,6 @@ button {
   color: var(--mt-text);
   font-size: 13px;
   outline: none;
-  backdrop-filter: blur(10px);
   box-shadow: var(--mt-glow);
 }
 
@@ -308,8 +304,7 @@ button {
 .mt-backdrop {
   position: fixed;
   inset: 0;
-  background: rgba(15, 23, 42, 0.28);
-  backdrop-filter: blur(4px);
+  background: rgba(15, 23, 42, 0.32);
   display: flex;
   align-items: center;
   justify-content: center;

@@ -23,9 +23,12 @@ import { consumeKakaoRedirect, loginAsGuest, readKakaoUser, type KakaoUser } fro
 import { connectWorldNet, type InviteNotice, type NetPlayerState, type NetStatus, type WorldNet } from "@/lib/realtime";
 import {
   cloudAddGuest,
+  cloudAddMailNote,
+  cloudDeleteMailNote,
   cloudDeskNotes,
   cloudGetNotice,
   cloudListGuestbook,
+  cloudListMailNotes,
   cloudSaveDeskNote,
   cloudSaveNotice,
   cloudUpsertMember,
@@ -259,6 +262,7 @@ export default function World({ server }: { server: ServerInfo }) {
   const [draftPosition, setDraftPosition] = useState("사원");
   const [mailboxOpen, setMailboxOpen] = useState<{ room: FloorId; owner: string } | null>(null);
   const [mailboxNotes, setMailboxNotes] = useState<MailNote[]>([]);
+  const mailboxNotesRef = useRef<MailNote[]>([]);
   const [activeGame, setActiveGame] = useState<GameId | null>(null);
   const [mafiaMounted, setMafiaMounted] = useState(false);
   const [mafiaMinimized, setMafiaMinimized] = useState(false);
@@ -917,6 +921,16 @@ export default function World({ server }: { server: ServerInfo }) {
     } catch {
       /* 저장 실패 무시 */
     }
+    void cloudAddMailNote({
+      id: note.id,
+      room: mailboxOpen.room,
+      owner: mailboxOpen.owner,
+      from: note.from,
+      text: note.text,
+      at: note.at,
+    }).then((ok) => {
+      if (!ok) showToast("서버에 저장하지 못했습니다 — 이 기기에만 남습니다");
+    });
     showToast(`${mailboxOpen.owner} 쪽지함에 쪽지를 넣었습니다`);
   };
 
@@ -930,7 +944,41 @@ export default function World({ server }: { server: ServerInfo }) {
     } catch {
       /* 저장 실패 무시 */
     }
+    void cloudDeleteMailNote(id);
   };
+
+  // 쪽지함을 열 때 클라우드에서 최신 쪽지를 불러온다 — 다른 기기에서 넣은 쪽지도 보이도록.
+  useEffect(() => {
+    if (!mailboxOpen) return;
+    const { room, owner } = mailboxOpen;
+    let alive = true;
+    void cloudListMailNotes(room).then((remote) => {
+      if (!alive || !remote) return;
+      const local = mailboxNotesRef.current;
+      const merged = new Map<string, MailNote>(remote.map((note) => [note.id, note]));
+      for (const note of local) if (!merged.has(note.id)) merged.set(note.id, note);
+      const next = [...merged.values()].sort((a, b) => a.at - b.at).slice(-50);
+      setMailboxNotes(next);
+      try {
+        localStorage.setItem(`${MAILBOX_KEY}:${room}`, JSON.stringify(next));
+      } catch {
+        /* 저장 실패 무시 */
+      }
+      // 이 기기에만 남아 있던 쪽지는 클라우드로 올려 다른 기기에서도 보이게 한다.
+      for (const note of local) {
+        if (!remote.some((item) => item.id === note.id)) {
+          void cloudAddMailNote({ id: note.id, room, owner, from: note.from, text: note.text, at: note.at });
+        }
+      }
+    });
+    return () => {
+      alive = false;
+    };
+  }, [mailboxOpen]);
+
+  useEffect(() => {
+    mailboxNotesRef.current = mailboxNotes;
+  }, [mailboxNotes]);
 
   useEffect(() => {
     const kakao = readKakaoUser();
@@ -976,7 +1024,14 @@ export default function World({ server }: { server: ServerInfo }) {
             waveUntil: prev?.waveUntil ?? 0,
           });
         }
-        setMembers(players.map((player) => ({ id: player.id, name: player.name })));
+        // 접속자 목록이 그대로면 상태를 유지한다 — 매 Presence 동기화마다 렌더 루프가 재시작되어 화면이 깜빡이는 것을 막는다.
+        setMembers((prev) => {
+          const next = players.map((player) => ({ id: player.id, name: player.name }));
+          const same =
+            prev.length === next.length &&
+            prev.every((member, index) => member.id === next[index].id && member.name === next[index].name);
+          return same ? prev : next;
+        });
         setNetCount((count) => (count === map.size ? count : map.size));
       },
       onPos: (pos) => {
@@ -1179,6 +1234,8 @@ export default function World({ server }: { server: ServerInfo }) {
 
     let raf = 0;
     let last = performance.now();
+    let prevTick = 0;
+    let frameAcc = 0;
     const hasDesks = world.desks.length > 0;
 
     /* 옥상 풋살 코트 경계 — 바닥에 그려진 라인 안쪽을 실제 플레이 영역으로 쓴다. */
@@ -1196,17 +1253,42 @@ export default function World({ server }: { server: ServerInfo }) {
     let noJoinToastAt = 0;
 
     const resize = () => {
-      const dpr = Math.min(2, window.devicePixelRatio || 1);
       const rect = canvas.getBoundingClientRect();
       viewRef.current = { w: rect.width, h: rect.height };
-      canvas.width = Math.max(1, Math.round(rect.width * dpr));
-      canvas.height = Math.max(1, Math.round(rect.height * dpr));
+      // 백킹스토어 픽셀 수에 상한을 둔다 — 큰 화면/고배율에서 프레임 비용이 커져 입력이 밀리는 것을 막는다.
+      const pixels = Math.max(1, rect.width * rect.height);
+      const budgetDpr = Math.sqrt(3_600_000 / pixels);
+      const dpr = Math.max(1, Math.min(2, window.devicePixelRatio || 1, budgetDpr));
+      // 크기가 실제로 바뀔 때만 캔버스를 다시 잡는다 — 매번 width/height를 넣으면 화면이 지워져 깜빡인다.
+      const width = Math.max(1, Math.round(rect.width * dpr));
+      const height = Math.max(1, Math.round(rect.height * dpr));
+      if (canvas.width !== width) canvas.width = width;
+      if (canvas.height !== height) canvas.height = height;
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     };
     resize();
 
     const observer = new ResizeObserver(resize);
     observer.observe(canvas);
+
+    // 정적 바닥(타일·벽·가구)은 오프스크린 캔버스에 한 번만 그려 두고 매 프레임 복사한다.
+    // 프레임마다 수천 개 타일을 다시 칠하던 비용을 없애 입력(클릭·키) 반응을 빠르게 유지한다.
+    const floorLayer = (() => {
+      const dpr = Math.min(2, window.devicePixelRatio || 1);
+      const w = Math.max(1, Math.ceil(renderFloor.world.w * TILE));
+      const h = Math.max(1, Math.ceil(renderFloor.world.h * TILE));
+      const layer = document.createElement("canvas");
+      layer.width = Math.round(w * dpr);
+      layer.height = Math.round(h * dpr);
+      const layerCtx = layer.getContext("2d");
+      if (!layerCtx) return null;
+      layerCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      drawFloorScene(layerCtx, renderFloor, theme);
+      return { layer, w, h };
+    })();
+
+    // 비네트 그라디언트도 화면 크기가 바뀔 때만 만든다.
+    let vignette: { w: number; h: number; gradient: CanvasGradient } | null = null;
 
     const tryMove = (dx: number, dy: number) => {
       const player = playerRef.current;
@@ -1230,6 +1312,15 @@ export default function World({ server }: { server: ServerInfo }) {
     };
 
     const step = (time: number) => {
+      // 120·144Hz 화면에서도 60fps(모달 열림 시 30fps)로 제한 — 프레임당 작업을 줄여 포인터 입력 반응을 높인다.
+      const frameMs = dialogOpenRef.current ? 1000 / 30 : 1000 / 60;
+      frameAcc += prevTick === 0 ? frameMs : Math.min(50, time - prevTick);
+      prevTick = time;
+      if (frameAcc < frameMs) {
+        raf = requestAnimationFrame(step);
+        return;
+      }
+      frameAcc = Math.min(frameAcc - frameMs, frameMs);
       const dt = Math.min(0.05, (time - last) / 1000);
       last = time;
 
@@ -1610,7 +1701,8 @@ export default function World({ server }: { server: ServerInfo }) {
       context.scale(zoomRef.current, zoomRef.current);
       context.translate(-cam.x, -cam.y);
 
-      drawFloorScene(context, renderFloorRef.current, theme);
+      if (floorLayer) context.drawImage(floorLayer.layer, 0, 0, floorLayer.w, floorLayer.h);
+      else drawFloorScene(context, renderFloorRef.current, theme);
       // 계단·엘리베이터 포탈 — 어디 있는지 확실히 보이게 표시한다.
       for (const trigger of floor.triggers) drawFloorPortal(context, trigger, now);
       if (meetingTable) {
@@ -1969,10 +2061,13 @@ export default function World({ server }: { server: ServerInfo }) {
       context.restore();
 
       // 화면 가장자리 비네트
-      const gradient = context.createRadialGradient(view.w / 2, view.h / 2, Math.min(view.w, view.h) * 0.35, view.w / 2, view.h / 2, Math.max(view.w, view.h) * 0.75);
-      gradient.addColorStop(0, "rgba(0, 0, 0, 0)");
-      gradient.addColorStop(1, theme.palette.vignette);
-      context.fillStyle = gradient;
+      if (!vignette || vignette.w !== view.w || vignette.h !== view.h) {
+        const gradient = context.createRadialGradient(view.w / 2, view.h / 2, Math.min(view.w, view.h) * 0.35, view.w / 2, view.h / 2, Math.max(view.w, view.h) * 0.75);
+        gradient.addColorStop(0, "rgba(0, 0, 0, 0)");
+        gradient.addColorStop(1, theme.palette.vignette);
+        vignette = { w: view.w, h: view.h, gradient };
+      }
+      context.fillStyle = vignette.gradient;
       context.fillRect(0, 0, view.w, view.h);
     };
 
@@ -1981,7 +2076,7 @@ export default function World({ server }: { server: ServerInfo }) {
       cancelAnimationFrame(raf);
       observer.disconnect();
     };
-  }, [authReady, kakaoUser, floor, handleTrigger, theme, selfDeskNear, seatOwners, deskNotes, world, activeDesks, seatNear, standUp, meetingTable, seatCount, meetingSeatCount]);
+  }, [authReady, kakaoUser, floor, renderFloor, handleTrigger, theme, selfDeskNear, seatOwners, deskNotes, world, activeDesks, seatNear, standUp, meetingTable, seatCount, meetingSeatCount]);
 
   const enterTown = () => {
     const name = draftName.trim().slice(0, 10) || "사원";

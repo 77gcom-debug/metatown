@@ -120,3 +120,24 @@ drop policy if exists "notices update" on public.notices;
 create policy "notices read" on public.notices for select using (true);
 create policy "notices insert" on public.notices for insert with check (true);
 create policy "notices update" on public.notices for update using (true) with check (true);
+
+-- 3F 임원실 쪽지함 (방=직책별, 열람 제한은 화면에서 처리)
+create table if not exists public.mailbox_notes (
+  id text primary key,
+  room text not null,
+  owner text not null,
+  author_name text not null,
+  text text not null,
+  created_at timestamptz not null default now()
+);
+
+create index if not exists mailbox_notes_room_idx on public.mailbox_notes (room, created_at);
+
+alter table public.mailbox_notes enable row level security;
+
+drop policy if exists "mailbox read" on public.mailbox_notes;
+drop policy if exists "mailbox insert" on public.mailbox_notes;
+drop policy if exists "mailbox delete" on public.mailbox_notes;
+create policy "mailbox read" on public.mailbox_notes for select using (true);
+create policy "mailbox insert" on public.mailbox_notes for insert with check (true);
+create policy "mailbox delete" on public.mailbox_notes for delete using (true);
